@@ -1,97 +1,125 @@
-# Test Report — Rubik's Cube solver (practice set)
+# TEST_REPORT.md — Rubik's Cube solver v4
 
-Date: 2026-12-06. Kit: `rubiks-cube-solver-01-run-20261206`, practice set
-(drawn from drand round 34540713). Scorer: the kit's own
-`program/scorer/score.ts` + `program/scorer/checker/check.mjs`.
+Entry: `entry-v4/` (`main.ts`, `solver.ts`, `README.md`, `LICENSE`, this file).
+All numbers below were measured by running the entry itself (or the dev
+harness with identical code) on this VM, Node v24.22.1. Nothing is claimed
+without a measured run.
 
-## Final run (configuration as submitted)
+## Practice set (kit checker, `score.mjs`)
 
-Command (from `entry/`):
+| | v1 (submitted) | v2 | v3 | **v4** |
+|---|---|---|---|---|
+| Score | 662.415 | 697.298 | 711.462 | **716.323** |
+| Avg moves | 19.80 | 19.20 | 18.90 | **18.80** |
+| Valid | 10/10 | 10/10 | 10/10 | **10/10** |
+| Time / run | ~20 s | ~36 s | ~25–27 s | **24.1–24.7 s** |
 
-```
-MAKEFUN_INPUT_DIR=../kit/practice/input MAKEFUN_OUTPUT_DIR=/tmp/rubiks-out node main.ts
-MAKEFUN_OUTPUT_DIR=/tmp/rubiks-out MAKEFUN_REFERENCE_DIR=../kit/practice/reference \
-  MAKEFUN_SCORES_DIR=/tmp/rubiks-scores node ../kit/program/scorer/score.ts
-```
+v4 per cube (kit checker, run 1 of 2 — run 2 byte-identical):
 
-Scorer output (`scores.json`):
+| Cube | par | moves | points |
+|---|---|---|---|
+| i001 | 16 | 19 | 767.3 |
+| i002 | 14 | 20 | 592.0 |
+| i003 | 15 | 19 | 698.6 |
+| i004 | 14 | 19 | 634.3 |
+| i005 | 16 | 19 | 767.3 |
+| i006 | 14 | 19 | 634.3 |
+| i007 | 16 | 20 | 712.0 |
+| i008 | 15 | 18 | 755.6 |
+| i009 | 15 | 19 | 698.6 |
+| i010 | 15 | 16 | 903.1 |
 
-```json
-{"score":662415,"passed":1,"answered":10,"instances":10,
- "i001":767313,"i002":592000,"i003":650000,"i004":592000,"i005":767313,
- "i006":634349,"i007":664399,"i008":698615,"i009":650000,"i010":608163}
-```
+- **Determinism: 2 runs byte-identical** (`diff -r` clean). Total node budget
+  300,017,786 nodes (cap 300,000,000 + the in-flight leaf searches).
+- **v4 beats v3 by +4,861** (+0.7%). It does NOT reach the practice top
+  (838.982) — gap −122,659. See "What did not work" below.
 
-## Per-cube results
+## Solved state
 
-| cube | par (L) | moves | points (x1000) | solution |
-|------|---------|-------|----------------|----------|
-| i001 | 16 (18) | 19 | 767 | D' B' R D L' D2 L R2 F U D B R F2 R F2 L2 D2 B2 |
-| i002 | 14 (16) | 20 | 592 | D2 U' B R B' R2 B D B2 U F L2 B2 U' F2 D R2 D' U2 R2 |
-| i003 | 15 (17) | 20 | 650 | U' L2 D R' F2 R' F D U2 L D2 R' D B2 L2 D' L2 U' L2 R2 |
-| i004 | 14 (16) | 20 | 592 | U' B' U2 L2 B F2 D' F' L' B U F2 R D2 R U2 B2 L' F2 R |
-| i005 | 16 (18) | 19 | 767 | L2 D2 R B R D L R' D' R2 U F2 L2 D2 B2 L2 U2 B2 D' |
-| i006 | 14 (16) | 19 | 634 | R U L' U' B' D2 B U' R B D R2 U2 F L2 U2 F' L2 F |
-| i007 | 16 (18) | 21 | 664 | R' D L' R' U' D2 F' U F' D' F L2 B2 U2 D2 F' U2 L2 D2 L2 B |
-| i008 | 15 (17) | 19 | 699 | U2 F L2 U F2 R' D2 L2 F L2 F2 D2 R2 B2 U2 L2 B2 L2 U' |
-| i009 | 15 (17) | 20 | 650 | D L B' R' F U B2 L' B2 L B2 U' F2 U R2 D2 L2 R2 U L2 |
-| i010 | 15 (17) | 21 | 608 | F2 R2 B' D' F2 L B D' B F' L U2 L2 R2 D' B2 D U' R2 U R2 |
+Input `UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB` →
+`solution.txt` is 0 bytes (empty), exit status 0, no loop. The empty
+solution is the full-points answer for a solved cube (checker: 0 moves →
+share 1 → 1000 points).
 
-(Solutions above are the final files' contents; each was verified to solve
-its cube by the kit checker — `passed: 1`, all 10 answered.)
+## 100 random scrambles
 
-- Total score: **662,415** (mean 662.4 points/cube).
-- House baseline (two-phase 1.0.0) practice score: 585,405 — beaten by 77,010.
-- Average solution length: 19.8 moves (par average 15.1).
+Scrambles generated with the **kit's own generator**
+(`kit/program/generator/subject/generate.mjs`, L 16–18, no cancelling
+neighbours, reverse-opposite order U D / R L / F B), deterministic seeds,
+10 batches of 10 cubes run through `main.ts` exactly as the harness runs it.
 
-## Timing
+- **Valid: 100/100 (100%)**
+- Avg moves: **18.03**
+- Avg points: **763.4** (score on the same 1000-scale: 763)
+- Avg time per batch of 10: **27.1 s** (first run) / **27.7 s** (re-run after
+  the rescue revision); total 271–277 s for 100 cubes. Slowest single batch
+  31.6 s — inside the 60 s limit with margin.
+- 0 of the 100 scrambles has phase-1 distance > 11 (measured: depth-11
+  leaf enumeration finds leaves for all 100).
 
-- Full set (10 cubes, 3 slice axes each): **~18.7 s** wall on this VM
-  (Node 24; budget is 60 s). Table build (BFS pruning tables) is included
-  in that time.
-- No wall-clock use in any search decision (fixed node budgets only).
+## Superflip
 
-## Determinism
+Position derived by applying the standard superflip sequence
+`U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2 U2 F2` to a solved cube with
+the kit's `cube.mjs` (verified: corners identity + orientation 0, edges
+identity, all 12 edges flipped, not solved).
 
-Two consecutive runs on the practice set, outputs compared with `diff -r`:
+- **First version: FAILED — no solution (0 moves, invalid).** Root cause
+  (diagnosed, not guessed): the Superflip's phase-1 distance is only 10 and
+  depth-11 enumeration finds 52,608 leaves in ~2M nodes — but its phase-2
+  is pathologically hard: the best leaf needs **~1,497,937 nodes** of IDA*
+  (h2 = 6, true phase-2 distance 14), while the per-leaf cap was 20,000
+  nodes, so every leaf aborted and the solver returned nothing.
+- **Fix (the one real revision after the first test): a rescue pass.**
+  After pass 0, any cube still without a solution retries its best leaves
+  with a 3,000,000-node per-leaf cap (12,000,000-node budget, drawn from
+  the same 300M global budget). It only triggers for such cubes — normal
+  cubes always have a solution by then, so it costs them nothing.
+- **After the fix: Superflip solved in 23 moves, valid** (kit checker with
+  reference L = 20, par = 18: **690.0 points**; optimal is 20). Solution:
+  `R L B L2 U' D F2 R F B' L2 U B2 R2 B2 D' L2 U F2 R2 B2 U D2`.
+  Time 20.6–24.0 s. Practice score unchanged (716.323) and the 100-scramble
+  benchmark unchanged (100/100, 18.03 avg) after the revision.
 
-```
-BYTE-IDENTICAL (2 runs)
-```
+## Repo size
 
-## Repository size
+`entry-v4/` = **38,826 bytes** (before this report) — far under the 1 MiB
+limit (1,048,576 bytes).
 
-`du -sb` on `entry/`: ~33 KB (limit 1,048,576 bytes).
+## What was tried and what failed
 
-## Model verification done during development
+- **Two-phase with a fixed per-variant budget (v1/v2 style):** 697.298.
+  Phase-1 budget cuts the DFS prefix arbitrarily; the leaf pool was too
+  small (178–2,996 leaves). Replaced by the pass-based pool (see below).
+- **Bigger phase-1 depth (maxD1 12 → 13):** identical score. Depth-13
+  enumeration is 78M nodes per variant and finds nothing new.
+- **More phase-2 leaves (leafP2Cap 20k → 50k):** identical score
+  (716.323). The per-leaf cap is not the bottleneck for normal cubes.
+- **Smaller total budget (300M → 250M nodes):** 711.462 — the RF depth-12
+  pass no longer reaches the cube that needs it (i003). 300M is required.
+- **Segment shortening / suffix re-solve:** 0 moves saved on the practice
+  set (v3 finding, confirmed in v4's leaf pool: no leaf pair shortens).
+- **PDB corner 88M:** does not fit the runtime/repo limits (v2 finding).
+- **IDA\* optimal search:** tree at depth 17–19 is tens of millions of
+  nodes per cube (v2 finding) — infeasible in 60 s for 10 cubes.
+- **Pass structure that worked:** Pass 0 depth-11 all 6 variants
+  (700.906) → Pass 1 depth-12 UD worst-first (711.462 = v3's score) →
+  Pass 2 depth-12 RF worst-first (**716.323**). The full depth-12 run over
+  all 6 variants at once gives the same 716.323 but takes 32.4 s; the
+  pass structure reaches it in ~24 s by spending the depth-12 budget only
+  where the score is worst.
+- **Honest ceiling:** this is the two-phase ceiling with these tables.
+  Reaching the top (838.982, ~17.3 avg moves) needs a near-optimal solver
+  that does not fit the 60 s / 1 CPU / 1 MiB envelope with this approach.
 
-- Facelet <-> cubie round-trip exact on all 10 practice cubes.
-- All 6 base moves match an independent 3D-rotation derivation, and each
-  applied 4x returns to solved.
-- Coordinate move tables (twist/flip/slice, phase-2 perms) match direct
-  cubie application on 300-500 random states each.
-- Pruning tables: BFS distances verified consistent
-  (twist max 6, flip max 7, slice max 5, corner max 13, edge max 8).
-- Rotation machinery (3 slice axes): move maps verified by conjugation on
-  a scrambled test cube; every rotated solve mapped back and checked to
-  solve the original cube.
+## Determinism / rules compliance
 
-## Revision history (this session)
-
-1. v1: plain two-phase, separate pruning tables — 8/10 solved, then all 10
-   at 20.7 moves avg, score ~625k (after fixing 3 facelet-table entries,
-   the slice-0 convention, an L edge-permutation error and a phase-2
-   move-table construction bug).
-2. v2: combined twist+flip and corner/edge+slice pruning tables — all 10
-   solved in 2.7 s, 20.7 moves avg, score 632,291.
-3. v3: many more phase-1 candidates (up to depth d1+3) — score 636,474.
-4. v4 (final): three slice axes (UD/FB/RL) with a fair per-axis node
-   budget — 19.8 moves avg, **score 662,415**, ~18.7 s, deterministic.
-
-## Known limitation
-
-The two-phase decomposition plateaus around 19-21 moves on this set
-(phase-2 minima for random G1 states are ~11-13 moves). Reaching the
-stated 700k target (avg ~18.5 moves) would need a near-optimal solver
-(pattern-database IDA*), which is out of scope for this build; 662,415
-still beats the house baseline by a clear margin.
+- No clock is read anywhere in the entry (no `Date.now`,
+  `performance.now`, no time-based cutoff). All budgets are node counts.
+- No file or environment value outside `/input`, `/output` (and the
+  `MAKEFUN_INPUT_DIR` / `MAKEFUN_OUTPUT_DIR` path overrides the harness
+  itself uses) influences the output.
+- No code copied from the kit baseline, min2phase, kociemba, or any solver.
+  Move/pruning tables are built at runtime from the six basic face turns.
+- Every shipped solution is verified against its own cube before writing
+  (solver-internal `verifySolution` plus a final check in `main.ts`).
