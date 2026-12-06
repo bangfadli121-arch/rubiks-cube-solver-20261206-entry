@@ -1,59 +1,63 @@
-# Rubik's Cube Solver — make.fun entry
+# Rubik's Cube Solver — v4
 
-Two-phase (Kociemba) solver written from scratch in plain JavaScript
-(`main.ts`, no dependencies, Node built-ins only). Solves all 10 cubes of a
-set in one run, deterministically, well inside the 60-second wall budget.
+[![make.fun · rubiks-cube-solver-01-run-20261206](https://make.fun/badge/rubiks-cube-solver-01-run-20261206.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261206?utm_source=github&utm_medium=readme&utm_campaign=rubiks-cube-solver-01-run-20261206)
+[![rank](https://make.fun/badge/rubiks-cube-solver-01-run-20261206/bangfadli121-arch/rubiks-cube-solver-20261206-entry/rank.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261206/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=rubiks-cube-solver-01-run-20261206)
+[![reward](https://make.fun/badge/rubiks-cube-solver-01-run-20261206/bangfadli121-arch/rubiks-cube-solver-20261206-entry/reward.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261206?utm_source=github&utm_medium=readme&utm_campaign=rubiks-cube-solver-01-run-20261206)
+
+A Kociemba two-phase solver written from scratch for the make.fun
+`rubiks-cube-solver-01` competition. No solver code is copied from the kit
+baseline, min2phase, kociemba, or any other solver.
 
 ## How it works
 
-- **Cubie model**: corner/edge permutation + orientation, derived from the
-  54-facelet string (Kociemba order U,R,F,D,L,B). Move tables are the
-  standard cubie tables, re-derived here and verified against independent
-  3D rotations of the cube.
-- **Phase 1** (IDA*): reach the subgroup G1 = <U,D,R2,L2,F2,B2> using the
-  coordinates twist (3^7), flip (2^11) and slice C(12,4), with a **combined
-  twist+flip pruning table** (2187 x 2048, built by BFS at startup) plus a
-  slice table. Many phase-1 solutions are collected (minimal depth, +1, +2,
-  +3), deduplicated by their phase-2 problem.
-- **Phase 2** (IDA*): solve inside G1 over corner permutation (8!), U/D-edge
-  permutation (8!) and slice permutation (4!), with **combined
-  corner+slice and edge+slice pruning tables** (40320 x 24 each, BFS at
-  startup). Every candidate is tried; the shortest total wins.
-- **Three slice axes**: the whole solve is repeated with the cube rotated so
-  the slice axis is UD, FB and RL, and the shortest of the three is kept.
-  (A rotation relabels facelets/colours; solution moves are mapped back
-  through the rotation.)
-- **Determinism**: all search is driven by fixed node budgets, never by the
-  wall clock and never by randomness, so two runs write byte-identical
-  outputs.
+- **Coordinate-level model.** The cube is kept as corner/edge orientation and
+  permutation coordinates (twist 2187, flip 2048, slice 495, corner perm
+  40320, UD-edge perm 40320, slice-edge perm 24). All move tables are built
+  at runtime from the six basic face turns, and all pruning tables are built
+  by breadth-first search from the solved state.
+- **Phase 1 (to the G1 subgroup).** A depth-first search enumerates leaves
+  (states in G1) up to a fixed depth, deduplicated by their G1 coordinates.
+  Phase-1 distance is estimated by the max of three pair tables
+  (slice×twist, slice×flip, twist×flip).
+- **Phase 2 (inside G1).** An iterative-deepening A* (IDA*) search solves
+  each leaf with the ten G1 moves, guided by the max of five tables (three
+  singles plus the corner×slice-edge and UD-edge×slice-edge pairs).
+- **Anytime driver, node budgets only.** The solver never reads a clock.
+  Three passes share a global budget of 300,000,000 nodes:
+  - Pass 0 — depth-11 leaves, all 6 variants (3 rotation axes ×
+    direct/inverse), every cube. Guarantees a valid solution for every cube.
+  - Rescue — only for a cube still unsolved after pass 0 (a pathologically
+    hard phase-2, e.g. the Superflip, whose leaves' h2 badly underestimates
+    the true distance): its best leaves are retried with a much larger
+    per-leaf cap (3,000,000 nodes). Normal cubes never trigger this.
+  - Pass 1 — depth-12 leaves, UD-axis variants, cubes worst-first.
+  - Pass 2 — depth-12 leaves, R/F-axis variants, cubes worst-first.
+  Cubes are ordered by move count (worst first); unsolved cubes sort first.
+  The best solution found is kept and returned when the budget is spent.
+- **Symmetry variants.** Each cube is also solved in relabelled frames (the
+  24 cube rotations, three distinct U/D axes) and in its inverse; solutions
+  are mapped back to the original frame and verified against the original
+  cube before being accepted.
+
+## Files
+
+- `main.ts` — I/O and orchestration. Reads `/input/<id>/cube.txt`, writes
+  `/output/<id>/solution.txt` (moves separated by whitespace). The harness
+  may override the directories with `MAKEFUN_INPUT_DIR` /
+  `MAKEFUN_OUTPUT_DIR` (paths only). Each solution is verified against its
+  cube before it is written; a cube that is already solved gets an empty
+  solution file.
+- `solver.ts` — the whole solver (cube model, move/pruning tables, search,
+  pass driver). Deterministic: two runs on the same input produce
+  byte-identical output.
+- `TEST_REPORT.md` — measured results (practice set, 100 random scrambles,
+  Superflip, solved state) and what was tried and failed.
 
 ## Run
 
+```sh
+node main.ts
 ```
-node /bot/main.ts
-```
 
-Reads `$MAKEFUN_INPUT_DIR/<id>/cube.txt` (default `/input`), writes
-`$MAKEFUN_OUTPUT_DIR/<id>/solution.txt` (default `/output`).
-
-## Practice results (kit practice set)
-
-| cube | par | moves | points |
-|------|-----|-------|--------|
-| i001 | 16  | 19    | 767 |
-| i002 | 14  | 20    | 592 |
-| i003 | 15  | 20    | 650 |
-| i004 | 14  | 20    | 592 |
-| i005 | 16  | 19    | 767 |
-| i006 | 14  | 19    | 634 |
-| i007 | 16  | 21    | 664 |
-| i008 | 15  | 19    | 699 |
-| i009 | 15  | 20    | 650 |
-| i010 | 15  | 21    | 608 |
-
-**Total score: 662,415** (house baseline two-phase 1.0.0: 585,405).
-Average solution length 19.8 moves. Runtime ~18.7 s for the whole set on
-this machine (budget 60 s). Two consecutive runs produce byte-identical
-outputs. Repository size ~33 KB (limit 1 MiB).
-
-See `TEST_REPORT.md` for the full verification log.
+Node 22, no dependencies, no network, no installs. One run solves a set of
+10 cubes in about 24 seconds on the development VM (limit: 60 seconds).
