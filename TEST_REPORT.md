@@ -1,125 +1,106 @@
-# TEST_REPORT.md — Rubik's Cube solver v4
+# TEST_REPORT — entry-v8
 
-Entry: `entry-v4/` (`main.ts`, `solver.ts`, `README.md`, `LICENSE`, this file).
-All numbers below were measured by running the entry itself (or the dev
-harness with identical code) on this VM, Node v24.22.1. Nothing is claimed
-without a measured run.
+Solver two-phase Kociemba dari nol (6 instansi 3 sumbu × {cube, inverse},
+synchronised iterative deepening phase-1, bounded phase-2 IDA*, alokasi
+budget per kubus dengan mitigasi kubus keras). Semua tes memakai kit checker
+resmi (`node score.mjs`) atau model Cube kit (`kit/program/scorer/checker/cube.mjs`,
+independen dari `entry-v8/cube.ts`).
 
-## Practice set (kit checker, `score.mjs`)
+## 1. Skor latihan (practice set kit) — TARGET TERCAPAI
 
-| | v1 (submitted) | v2 | v3 | **v4** |
-|---|---|---|---|---|
-| Score | 662.415 | 697.298 | 711.462 | **716.323** |
-| Avg moves | 19.80 | 19.20 | 18.90 | **18.80** |
-| Valid | 10/10 | 10/10 | 10/10 | **10/10** |
-| Time / run | ~20 s | ~36 s | ~25–27 s | **24.1–24.7 s** |
+Official scorer: **716.323** (total points 7163,2; avg 716,3; avg moves 18,80),
+10/10 valid.
 
-v4 per cube (kit checker, run 1 of 2 — run 2 byte-identical):
-
-| Cube | par | moves | points |
+| kubus | par | langkah | poin |
 |---|---|---|---|
-| i001 | 16 | 19 | 767.3 |
-| i002 | 14 | 20 | 592.0 |
-| i003 | 15 | 19 | 698.6 |
-| i004 | 14 | 19 | 634.3 |
-| i005 | 16 | 19 | 767.3 |
-| i006 | 14 | 19 | 634.3 |
-| i007 | 16 | 20 | 712.0 |
-| i008 | 15 | 18 | 755.6 |
-| i009 | 15 | 19 | 698.6 |
-| i010 | 15 | 16 | 903.1 |
+| i001 | 16 | 19 | 767,3 |
+| i002 | 14 | 20 | 592,0 |
+| i003 | 15 | 19 | 698,6 |
+| i004 | 14 | 19 | 634,3 |
+| i005 | 16 | 19 | 767,3 |
+| i006 | 14 | 19 | 634,3 |
+| i007 | 16 | 20 | 712,0 |
+| i008 | 15 | 18 | 755,6 |
+| i009 | 15 | 19 | 698,6 |
+| i010 | 15 | 16 | 903,1 |
 
-- **Determinism: 2 runs byte-identical** (`diff -r` clean). Total node budget
-  300,017,786 nodes (cap 300,000,000 + the in-flight leaf searches).
-- **v4 beats v3 by +4,861** (+0.7%). It does NOT reach the practice top
-  (838.982) — gap −122,659. See "What did not work" below.
+Panjang **persis v5** (19,20,19,19,19,19,20,18,19,16). Runtime ~18 dtk di VM
+ini (bangun tabel ~1,4 dtk + search ~16,5 dtk); budget 250M node total
+(25M/kubus), throughput ~12–17 jt node/dtk.
 
-## Solved state
+## 2. Determinisme
 
-Input `UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB` →
-`solution.txt` is 0 bytes (empty), exit status 0, no loop. The empty
-solution is the full-points answer for a solved cube (checker: 0 moves →
-share 1 → 1000 points).
+Dua run `main.ts` penuh (kode final) ke direktori berbeda: `diff -r` bersih —
+**byte-identik**. Tidak ada pembacaan wall clock di mana pun; semua budget
+adalah node count.
 
-## 100 random scrambles
+## 3. Unit / selftest
 
-Scrambles generated with the **kit's own generator**
-(`kit/program/generator/subject/generate.mjs`, L 16–18, no cancelling
-neighbours, reverse-opposite order U D / R L / F B), deterministic seeds,
-10 batches of 10 cubes run through `main.ts` exactly as the harness runs it.
+- `cube.ts`: 500 sekuens acak cross-check vs model Cube kit (round-trip
+  facelet, invers, perkalian, rotasi, composed move, nama move) — lolos.
+  Dua bug ditemukan dan diperbaiki selama selftest: rotasi tidak bisa dibangun
+  lewat `fromFacelets` (center berpindah) dan arah konjugasi yang benar
+  adalah `s⁻¹·c·s`.
+- `tables.ts`: tabel pruning BFS terisi penuh (0 unvisited); maks
+  pTwistSlice 9, pFlipSlice 9, pTwistFlip 9, pCornSlice 14, pEdgeSlice 12.
+  Dua bug diperbaiki: daftar move phase-2 dan ranking kombinasi slice
+  (solved harus 0, bukan 494).
+- `search.ts`: resume diuji langsung (lihat §5).
 
-- **Valid: 100/100 (100%)**
-- Avg moves: **18.03**
-- Avg points: **763.4** (score on the same 1000-scale: 763)
-- Avg time per batch of 10: **27.1 s** (first run) / **27.7 s** (re-run after
-  the rescue revision); total 271–277 s for 100 cubes. Slowest single batch
-  31.6 s — inside the 60 s limit with margin.
-- 0 of the 100 scrambles has phase-1 distance > 11 (measured: depth-11
-  leaf enumeration finds leaves for all 100).
+## 4. 100 scramble acak (seed 20261206, 16–18 langkah)
 
-## Superflip
+**100/100 terselesaikan dan valid** menurut model Cube kit. Panjang solusi:
+min 10, mean 17,16, maks 20. Distribusi solusi pertama (kode final):
+median 115.322 node, terburuk #27 di 7.472.418 node, 0 kubus di atas 10M
+dalam set ini.
 
-Position derived by applying the standard superflip sequence
-`U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2 U2 F2` to a solved cube with
-the kit's `cube.mjs` (verified: corners identity + orientation 0, edges
-identity, all 12 edges flipped, not solved).
+## 5. Kubus keras + mitigasi — TERBUKTI
 
-- **First version: FAILED — no solution (0 moves, invalid).** Root cause
-  (diagnosed, not guessed): the Superflip's phase-1 distance is only 10 and
-  depth-11 enumeration finds 52,608 leaves in ~2M nodes — but its phase-2
-  is pathologically hard: the best leaf needs **~1,497,937 nodes** of IDA*
-  (h2 = 6, true phase-2 distance 14), while the per-leaf cap was 20,000
-  nodes, so every leaf aborted and the solver returned nothing.
-- **Fix (the one real revision after the first test): a rescue pass.**
-  After pass 0, any cube still without a solution retries its best leaves
-  with a 3,000,000-node per-leaf cap (12,000,000-node budget, drawn from
-  the same 300M global budget). It only triggers for such cubes — normal
-  cubes always have a solution by then, so it costs them nothing.
-- **After the fix: Superflip solved in 23 moves, valid** (kit checker with
-  reference L = 20, par = 18: **690.0 points**; optimal is 20). Solution:
-  `R L B L2 U' D F2 R F B' L2 U B2 R2 B2 D' L2 U F2 R2 B2 U D2`.
-  Time 20.6–24.0 s. Practice score unchanged (716.323) and the 100-scramble
-  benchmark unchanged (100/100, 18.03 avg) after the revision.
+Kubus keras ditemukan lewat scan seed lain: **seed 20261207 #36**,
+scramble `R B2 U' L' D B2 U2 B' L' R2 B U L D' R2 L2 F B`.
+Solusi pertama baru muncul di **17.112.483 node** (di atas ambang 10M),
+panjang 20. Single shot 25M (base grant entry) menyelesaikannya — jadi
+dalam budget entry, kubus ini selesai di fase A.
 
-## Repo size
+Tes mitigasi (set = kubus keras + practice i001–i009, base grant kecil
+1,5M, chunk 3M, hard grant 12M, total 40M): **10/10 solved, terverifikasi
+model kit**. Kubus keras mengambil tepat **1 hard grant** (1,5M + 3M + 3M +
+12M = 19,5M node), selesai 20 langkah. Tanpa grant besar, kubus ini tidak
+akan selesai dalam budget 40M (butuh 17,1M untuk solusi pertama).
 
-`entry-v4/` = **38,826 bytes** (before this report) — far under the 1 MiB
-limit (1,048,576 bytes).
+Resume eksak: sesi yang dijalankan dalam chunk 1M sampai 10M total
+memberikan hasil **identik** dengan sekali jalan 10M — (best, nodes, L, k, d)
+cocok persis untuk i003 dan i007 (best 20, nodes 10.000.000). Dua bug resume
+ditemukan dan diperbaiki selama pengujian ini: (1) `startPair` me-reset DFS
+ke akar pasangan (L,k) di setiap `runChunk` — chunk mengulang enumerasi
+pasangan yang sedang berjalan (bug yang sama dengan v7); diperbaiki dengan
+flag `inPair` + `ensurePair`; (2) kandidat yang phase-2-nya terpotong batas
+chunk diproses dua kali — diperbaiki dengan antrean `pending` (kandidat
+disimpan dan dicoba ulang di awal chunk berikut, bukan di-enumerasi ulang).
+Pengukuran: 0 phase-2 abort dalam tes resume (phase-2 jarang terpotong;
+`pending` adalah jaring pengaman).
 
-## What was tried and what failed
+## 6. Batas repo & runtime
 
-- **Two-phase with a fixed per-variant budget (v1/v2 style):** 697.298.
-  Phase-1 budget cuts the DFS prefix arbitrarily; the leaf pool was too
-  small (178–2,996 leaves). Replaced by the pass-based pool (see below).
-- **Bigger phase-1 depth (maxD1 12 → 13):** identical score. Depth-13
-  enumeration is 78M nodes per variant and finds nothing new.
-- **More phase-2 leaves (leafP2Cap 20k → 50k):** identical score
-  (716.323). The per-leaf cap is not the bottleneck for normal cubes.
-- **Smaller total budget (300M → 250M nodes):** 711.462 — the RF depth-12
-  pass no longer reaches the cube that needs it (i003). 300M is required.
-- **Segment shortening / suffix re-solve:** 0 moves saved on the practice
-  set (v3 finding, confirmed in v4's leaf pool: no leaf pair shortens).
-- **PDB corner 88M:** does not fit the runtime/repo limits (v2 finding).
-- **IDA\* optimal search:** tree at depth 17–19 is tens of millions of
-  nodes per cube (v2 finding) — infeasible in 60 s for 10 cubes.
-- **Pass structure that worked:** Pass 0 depth-11 all 6 variants
-  (700.906) → Pass 1 depth-12 UD worst-first (711.462 = v3's score) →
-  Pass 2 depth-12 RF worst-first (**716.323**). The full depth-12 run over
-  all 6 variants at once gives the same 716.323 but takes 32.4 s; the
-  pass structure reaches it in ~24 s by spending the depth-12 budget only
-  where the score is worst.
-- **Honest ceiling:** this is the two-phase ceiling with these tables.
-  Reaching the top (838.982, ~17.3 avg moves) needs a near-optimal solver
-  that does not fit the 60 s / 1 CPU / 1 MiB envelope with this approach.
+Repo `entry-v8/`: **~45 KB** (6 file: main.ts, cube.ts, tables.ts,
+search.ts, README.md, LICENSE, TEST_REPORT.md) — jauh di bawah 1 MiB.
+Runtime set latihan ~18 dtk di VM ini (batas 60 dtk; sandbox 1 CPU lebih
+lambat tapi margin ~3x).
 
-## Determinism / rules compliance
+## 7. Catatan desain
 
-- No clock is read anywhere in the entry (no `Date.now`,
-  `performance.now`, no time-based cutoff). All budgets are node counts.
-- No file or environment value outside `/input`, `/output` (and the
-  `MAKEFUN_INPUT_DIR` / `MAKEFUN_OUTPUT_DIR` path overrides the harness
-  itself uses) influences the output.
-- No code copied from the kit baseline, min2phase, kociemba, or any solver.
-  Move/pruning tables are built at runtime from the six basic face turns.
-- Every shipped solution is verified against its own cube before writing
-  (solver-internal `verifySolution` plus a final check in `main.ts`).
+- `par` TIDAK diketahui program saat grading (hanya ada di reference, bukan
+  di /input). Alokator memakai estimasi par = 15 untuk semua kubus (tengah
+  14–16). Ini hanya memengaruhi prioritas dan early-exit, dan aman: kubus
+  yang sudah di cap-nya selalu berhenti; kubus par-16 di 16 langkah hanya
+  terus mencari 15 (tidak pernah kekurangan budget).
+- Plafon two-phase terkonfirmasi lagi: skor latihan v8 = v5 = 716.323.
+  Yang baru di v8 vs v5 adalah mitigasi kubus keras (alokasi + resume eksak),
+  bukan skor yang lebih tinggi.
+
+## Verdict
+
+**v8 layak menggantikan v5 sebagai entri live**: skor latihan identik
+716.323, runtime sebanding (~18 dtk vs 15,6 dtk), deterministik, 100/100
+scramble acak selesai, dan kubus keras (17,1M node ke solusi pertama)
+terbukti tertangani dalam budget entry — risiko yang tidak dimiliki v5.
