@@ -1,63 +1,63 @@
-# Rubik's Cube Solver — v4
+# Rubik's Cube Solver v8
 
 [![make.fun · rubiks-cube-solver-01-run-20261206](https://make.fun/badge/rubiks-cube-solver-01-run-20261206.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261206?utm_source=github&utm_medium=readme&utm_campaign=rubiks-cube-solver-01-run-20261206)
 [![rank](https://make.fun/badge/rubiks-cube-solver-01-run-20261206/bangfadli121-arch/rubiks-cube-solver-20261206-entry/rank.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261206/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=rubiks-cube-solver-01-run-20261206)
 [![reward](https://make.fun/badge/rubiks-cube-solver-01-run-20261206/bangfadli121-arch/rubiks-cube-solver-20261206-entry/reward.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261206?utm_source=github&utm_medium=readme&utm_campaign=rubiks-cube-solver-01-run-20261206)
 
-A Kociemba two-phase solver written from scratch for the make.fun
-`rubiks-cube-solver-01` competition. No solver code is copied from the kit
-baseline, min2phase, kociemba, or any other solver.
 
-## How it works
+Two-phase Kociemba solver for the make.fun `rubiks-cube-solver-01-run-20261206`
+competition. One program answers all 10 cubes of a set in a single run
+(`node /bot/main.ts`), writing `solution.txt` per cube.
 
-- **Coordinate-level model.** The cube is kept as corner/edge orientation and
-  permutation coordinates (twist 2187, flip 2048, slice 495, corner perm
-  40320, UD-edge perm 40320, slice-edge perm 24). All move tables are built
-  at runtime from the six basic face turns, and all pruning tables are built
-  by breadth-first search from the solved state.
-- **Phase 1 (to the G1 subgroup).** A depth-first search enumerates leaves
-  (states in G1) up to a fixed depth, deduplicated by their G1 coordinates.
-  Phase-1 distance is estimated by the max of three pair tables
-  (slice×twist, slice×flip, twist×flip).
-- **Phase 2 (inside G1).** An iterative-deepening A* (IDA*) search solves
-  each leaf with the ten G1 moves, guided by the max of five tables (three
-  singles plus the corner×slice-edge and UD-edge×slice-edge pairs).
-- **Anytime driver, node budgets only.** The solver never reads a clock.
-  Three passes share a global budget of 300,000,000 nodes:
-  - Pass 0 — depth-11 leaves, all 6 variants (3 rotation axes ×
-    direct/inverse), every cube. Guarantees a valid solution for every cube.
-  - Rescue — only for a cube still unsolved after pass 0 (a pathologically
-    hard phase-2, e.g. the Superflip, whose leaves' h2 badly underestimates
-    the true distance): its best leaves are retried with a much larger
-    per-leaf cap (3,000,000 nodes). Normal cubes never trigger this.
-  - Pass 1 — depth-12 leaves, UD-axis variants, cubes worst-first.
-  - Pass 2 — depth-12 leaves, R/F-axis variants, cubes worst-first.
-  Cubes are ordered by move count (worst first); unsolved cubes sort first.
-  The best solution found is kept and returned when the budget is spent.
-- **Symmetry variants.** Each cube is also solved in relabelled frames (the
-  24 cube rotations, three distinct U/D axes) and in its inverse; solutions
-  are mapped back to the original frame and verified against the original
-  cube before being accepted.
+## Design
+
+- **6 instances, one global bound.** For each cube we search 3 slice axes
+  (UD, FB, LR) × {cube, inverse}, sharing a single best length. The inverse
+  instance is a genuinely different problem (a premove decomposition); the 16
+  symmetries that fix the UD axis are provably redundant and are not used.
+- **Synchronised iterative deepening on phase-1 length.** For L = minLB..13,
+  all 6 instances enumerate every phase-1 solution of exactly length L before
+  moving to L+1, so a good bound found in one instance prunes the others
+  immediately. At a phase-1 solution the bounded phase-2 IDA* runs only when
+  `L + phase2LowerBound < best`, which kills the overwhelming majority of
+  candidates before any phase-2 work.
+- **Pruning tables (built at runtime, ~1.4 s):** twist/slice (1.08M),
+  flip/slice (1.01M), twist/flip (4.48M), corner/slice (0.97M) and
+  edge/slice (0.97M) — one byte per entry, ~10 MB RAM total.
+- **Opposite-face pruning:** after U no D (after D, U is allowed), after R no
+  L, after F no B. U and D commute, so only one of the two orders is ever
+  explored; the same rule applies in phase 2. A phase-1 solution ending in a
+  U/D move is skipped as a duplicate of a shorter phase-1 solution.
+- **Exact-resume sessions.** The phase-1 DFS uses an explicit stack, so a
+  session can be paused and resumed with zero wasted nodes. This is what
+  makes the hard-cube mitigation cheap (see below).
+- **Budget allocation (node counts only — no wall clock is read).**
+  Total 250M nodes for the set (~18 s on the dev VM). Every cube gets a
+  25M-node base grant; the rest is handed out in 5M chunks by expected
+  marginal gain (points gained by saving one move). A cube with no solution
+  yet comes first and, once it has spent 6M nodes without one, receives a
+  LARGE 12M chunk (at most 2 such grants) instead of small chunks — a hard
+  cube's first solution can sit ~17M nodes deep, and small resumed chunks
+  used to waste ~1M nodes per resume by redoing the (L, instance) pair in
+  progress. If a sweep still finds nothing, the session falls back to deeper
+  phase-1 rounds (L = 14..16) with a looser bound so a cube never scores 0.
+- **par is estimated, not known.** The program only sees `cube.txt`; the
+  scramble (and hence par) is never shown. The allocator uses par = 15 for
+  every cube (the middle of 14–16). This only steers priorities and the
+  early-exit test, and it is safe: a cube at its true cap always stops, and
+  a par-16 cube at 16 moves merely keeps searching for 15.
+
+## Results (kit practice set, official scorer)
+
+Score **716,323** — lengths 19, 20, 19, 19, 19, 19, 20, 18, 19, 16
+(average 18.80 moves), 10/10 valid. Runtime ~18 s on the dev VM, 2 runs
+byte-identical, repo ~55 KB. See `TEST_REPORT.md` for the full verification
+(100 random scrambles, hard-cube handling, determinism).
 
 ## Files
 
-- `main.ts` — I/O and orchestration. Reads `/input/<id>/cube.txt`, writes
-  `/output/<id>/solution.txt` (moves separated by whitespace). The harness
-  may override the directories with `MAKEFUN_INPUT_DIR` /
-  `MAKEFUN_OUTPUT_DIR` (paths only). Each solution is verified against its
-  cube before it is written; a cube that is already solved gets an empty
-  solution file.
-- `solver.ts` — the whole solver (cube model, move/pruning tables, search,
-  pass driver). Deterministic: two runs on the same input produce
-  byte-identical output.
-- `TEST_REPORT.md` — measured results (practice set, 100 random scrambles,
-  Superflip, solved state) and what was tried and failed.
-
-## Run
-
-```sh
-node main.ts
-```
-
-Node 22, no dependencies, no network, no installs. One run solves a set of
-10 cubes in about 24 seconds on the development VM (limit: 60 seconds).
+- `main.ts` — entrypoint: IO + budget allocation.
+- `cube.ts` — cubie model, facelet conversion, whole-cube rotations.
+- `tables.ts` — coordinates, move tables, pruning tables (BFS).
+- `search.ts` — the two-phase search + sessions + allocator.
+- `README.md`, `LICENSE` (MIT), `TEST_REPORT.md`.
