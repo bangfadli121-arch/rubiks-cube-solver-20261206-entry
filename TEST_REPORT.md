@@ -1,106 +1,92 @@
-# TEST_REPORT — entry-v8
+# TEST_REPORT — entry-v10 (Rubik's Cube Solver, 6 Des 2026)
 
-Solver two-phase Kociemba dari nol (6 instansi 3 sumbu × {cube, inverse},
-synchronised iterative deepening phase-1, bounded phase-2 IDA*, alokasi
-budget per kubus dengan mitigasi kubus keras). Semua tes memakai kit checker
-resmi (`node score.mjs`) atau model Cube kit (`kit/program/scorer/checker/cube.mjs`,
-independen dari `entry-v8/cube.ts`).
+Arsitektur: Two-Phase Kociemba murni TypeScript, 6 instansi (3 orientasi
+sumbu × {kubus, invers}), budget node count (tanpa wall clock).
 
-## 1. Skor latihan (practice set kit) — TARGET TERCAPAI
+## Hasil utama (practice set, kit checker resmi `score.mjs`)
 
-Official scorer: **716.323** (total points 7163,2; avg 716,3; avg moves 18,80),
-10/10 valid.
+| | v10 | v8 (live) |
+|---|---|---|
+| **Skor latihan** | **726.090** | 716.323 |
+| Rata-rata langkah | 18,60 | 19,10 |
+| Langkah per kubus | 19,19,19,19,19,19,19,18,19,16 | 19,20,19,19,19,19,20,18,19,16 |
+| Runtime seluruh set | ~50 dtk | ~18 dtk |
 
-| kubus | par | langkah | poin |
-|---|---|---|---|
-| i001 | 16 | 19 | 767,3 |
-| i002 | 14 | 20 | 592,0 |
-| i003 | 15 | 19 | 698,6 |
-| i004 | 14 | 19 | 634,3 |
-| i005 | 16 | 19 | 767,3 |
-| i006 | 14 | 19 | 634,3 |
-| i007 | 16 | 20 | 712,0 |
-| i008 | 15 | 18 | 755,6 |
-| i009 | 15 | 19 | 698,6 |
-| i010 | 15 | 16 | 903,1 |
+**v10 mengalahkan v8 sebesar 9.767 poin.** Perbaikan: i002 20→19,
+i007 20→19. i010 16 (sama dengan v8). Semua 10 solusi valid menurut
+checker kit.
 
-Panjang **persis v5** (19,20,19,19,19,19,20,18,19,16). Runtime ~18 dtk di VM
-ini (bangun tabel ~1,4 dtk + search ~16,5 dtk); budget 250M node total
-(25M/kubus), throughput ~12–17 jt node/dtk.
+## Verifikasi
 
-## 2. Determinisme
+- **Determinisme:** 2 run `main.ts` pada practice set menghasilkan
+  `solution.txt` yang byte-identik (`diff -r` kosong).
+- **Runtime:** ~50 dtk total (tabel + pencarian) < 60 dtk. Throughput
+  terukur ~1,5–1,65 jt node/dtk.
+- **Repo:** 42.579 byte (6 file) — jauh di bawah batas 1 MiB.
+- **Tabel:** build ~3 dtk (2,8–3,2 dtk standalone; 4,98 dtk saat mesin
+  berbeban), RAM tabel ~9,8 MB, heap ~11 MB, RSS ~131 MB (< 512 MB).
+  Target spek "<150 ms" TIDAK tercapai — angka spek salah; yang benar
+  ~3 dtk untuk 5 tabel pruning + 6 tabel move (total ~10,3 MB).
+  Pruning max depths terisi penuh: 9/9/9/14/12 (sama dengan v8).
+- **Self-test** (`v10-test/selftest.mjs`): 20 pass, 0 fail — model kubus
+  vs kit (500 sekuens), round-trip facelets (200), koordinat (20.000
+  state), move tables vs model (300 sekuens), rotasi (200 scramble).
+- **Solve test** (`v10-test/solvetest.mjs`): 8 pass, 0 fail — kubus
+  mudah (0/1/3/4 langkah), i001, resume pola-sama 2x identik,
+  chunked vs sekali jalan panjang best sama, 5 scramble acak valid.
+- **Invers** (`v10-test/invtest.mjs`): 2 pass, 0 fail — round-trip
+  facelets + inversi (20 kubus acak), i001 via invers → 19 langkah,
+  solusi terverifikasi kit.
 
-Dua run `main.ts` penuh (kode final) ke direktori berbeda: `diff -r` bersih —
-**byte-identik**. Tidak ada pembacaan wall clock di mana pun; semua budget
-adalah node count.
+## Benchmark spek: 10 acakan 18-langkah
 
-## 3. Unit / selftest
+`v10-test/bench10.mjs` (seed 20261206, 7M node/kubus, 6 sumbu):
+**10/10 terselesaikan, rata-rata 17,30 langkah**, total waktu 58,9 dtk
+(pencarian saja; kubus 18-langkah lebih berat dari practice set).
 
-- `cube.ts`: 500 sekuens acak cross-check vs model Cube kit (round-trip
-  facelet, invers, perkalian, rotasi, composed move, nama move) — lolos.
-  Dua bug ditemukan dan diperbaiki selama selftest: rotasi tidak bisa dibangun
-  lewat `fromFacelets` (center berpindah) dan arah konjugasi yang benar
-  adalah `s⁻¹·c·s`.
-- `tables.ts`: tabel pruning BFS terisi penuh (0 unvisited); maks
-  pTwistSlice 9, pFlipSlice 9, pTwistFlip 9, pCornSlice 14, pEdgeSlice 12.
-  Dua bug diperbaiki: daftar move phase-2 dan ranking kombinasi slice
-  (solved harus 0, bukan 494).
-- `search.ts`: resume diuji langsung (lihat §5).
+## 100 scramble acak (16–18 langkah, seed 20261206)
 
-## 4. 100 scramble acak (seed 20261206, 16–18 langkah)
+`v10-test/validate100.mjs` (base 2M node/kubus, 6 sumbu):
+**100/100 terselesaikan pada base grant, 0 butuh hard grant,
+0 solusi tidak valid.** Panjang solusi: rata-rata 17,18, min 9,
+median 18, max 20. Max node/kubus 2M.
 
-**100/100 terselesaikan dan valid** menurut model Cube kit. Panjang solusi:
-min 10, mean 17,16, maks 20. Distribusi solusi pertama (kode final):
-median 115.322 node, terburuk #27 di 7.472.418 node, 0 kubus di atas 10M
-dalam set ini.
+## Temuan penting selama build
 
-## 5. Kubus keras + mitigasi — TERBUKTI
+1. **Bug rotasi (fatal, sudah diperbaiki).** Rotasi facelet + re-parse
+   (`fromFaceletsLoose`) menghasilkan kubie TIDAK VALID (paritas
+   corner/edge tidak cocok: 0 vs 1) karena center ikut berpindah —
+   sumbu rotasi tidak pernah menemukan solusi sama sekali (best tetap
+   22). Perbaikan: rotasi + **relabel warna** (`faceMap`) agar center
+   kembali standar, lalu parse dengan `fromFacelets`; solusi dipetakan
+   balik dengan `mapMovesBack`. Setelah perbaikan, sumbu rotasi
+   menemukan solusi (i006 orig:A → 19 langkah pada 500k node).
+2. **Kubus invers adalah tuas terbesar.** i001: kubus asli mentok 20
+   (habis, L1≤13; L1=14 dicoba: 90M node, tetap 20), kubus invers
+   menemukan 19 pada <500k node. v8 hampir pasti mendapat 19-nya dari
+   invers.
+3. **Alokator worst-first > gain poin.** Alokator gain marjinal membuat
+   kubus 21 langkah kelaparan (gain 21→20 < gain 20→19) sementara
+   kubus 18 langkah disiram budget. Worst-first (best terbesar dulu):
+   6 sumbu 667.388 → 687.565 (1 sumbu) → 712.089 (6 sumbu, rotasi
+   rusak) → **726.090** (6 sumbu, rotasi diperbaiki).
+4. **L1=14 tidak membantu.** i001 dengan MAX_L1=14: 90M node, tetap 20.
+   Plafon bukan di kedalaman phase-1, melainkan di keragaman instansi
+   (rotasi + invers).
+5. **Solusi terbaik ditemukan dini.** i001 (asli/invers): best final
+   tercapai dalam 500k node pertama; sisa node hanya untuk membuktikan
+   tidak ada yang lebih baik (exhaustion 6–7M). Karena itu alokasi
+   merata ke 6 instansi lebih efektif daripada pendalaman 1 instansi.
 
-Kubus keras ditemukan lewat scan seed lain: **seed 20261207 #36**,
-scramble `R B2 U' L' D B2 U2 B' L' R2 B U L D' R2 L2 F B`.
-Solusi pertama baru muncul di **17.112.483 node** (di atas ambang 10M),
-panjang 20. Single shot 25M (base grant entry) menyelesaikannya — jadi
-dalam budget entry, kubus ini selesai di fase A.
+## Batasan yang diketahui
 
-Tes mitigasi (set = kubus keras + practice i001–i009, base grant kecil
-1,5M, chunk 3M, hard grant 12M, total 40M): **10/10 solved, terverifikasi
-model kit**. Kubus keras mengambil tepat **1 hard grant** (1,5M + 3M + 3M +
-12M = 19,5M node), selesai 20 langkah. Tanpa grant besar, kubus ini tidak
-akan selesai dalam budget 40M (butuh 17,1M untuk solusi pertama).
-
-Resume eksak: sesi yang dijalankan dalam chunk 1M sampai 10M total
-memberikan hasil **identik** dengan sekali jalan 10M — (best, nodes, L, k, d)
-cocok persis untuk i003 dan i007 (best 20, nodes 10.000.000). Dua bug resume
-ditemukan dan diperbaiki selama pengujian ini: (1) `startPair` me-reset DFS
-ke akar pasangan (L,k) di setiap `runChunk` — chunk mengulang enumerasi
-pasangan yang sedang berjalan (bug yang sama dengan v7); diperbaiki dengan
-flag `inPair` + `ensurePair`; (2) kandidat yang phase-2-nya terpotong batas
-chunk diproses dua kali — diperbaiki dengan antrean `pending` (kandidat
-disimpan dan dicoba ulang di awal chunk berikut, bukan di-enumerasi ulang).
-Pengukuran: 0 phase-2 abort dalam tes resume (phase-2 jarang terpotong;
-`pending` adalah jaring pengaman).
-
-## 6. Batas repo & runtime
-
-Repo `entry-v8/`: **~45 KB** (6 file: main.ts, cube.ts, tables.ts,
-search.ts, README.md, LICENSE, TEST_REPORT.md) — jauh di bawah 1 MiB.
-Runtime set latihan ~18 dtk di VM ini (batas 60 dtk; sandbox 1 CPU lebih
-lambat tapi margin ~3x).
-
-## 7. Catatan desain
-
-- `par` TIDAK diketahui program saat grading (hanya ada di reference, bukan
-  di /input). Alokator memakai estimasi par = 15 untuk semua kubus (tengah
-  14–16). Ini hanya memengaruhi prioritas dan early-exit, dan aman: kubus
-  yang sudah di cap-nya selalu berhenti; kubus par-16 di 16 langkah hanya
-  terus mencari 15 (tidak pernah kekurangan budget).
-- Plafon two-phase terkonfirmasi lagi: skor latihan v8 = v5 = 716.323.
-  Yang baru di v8 vs v5 adalah mitigasi kubus keras (alokasi + resume eksak),
-  bukan skor yang lebih tinggi.
-
-## Verdict
-
-**v8 layak menggantikan v5 sebagai entri live**: skor latihan identik
-716.323, runtime sebanding (~18 dtk vs 15,6 dtk), deterministik, 100/100
-scramble acak selesai, dan kubus keras (17,1M node ke solusi pertama)
-terbukti tertangani dalam budget entry — risiko yang tidak dimiliki v5.
+- Throughput ~1,6 jt node/dtk (jauh di bawah klaim v8 ~12–17 jt/dtk,
+  yang tidak bisa direproduksi dari angka yang tercatat). Budget total
+  70M node ≈ 47 dtk pencarian + ~3 dtk tabel ≈ 50 dtk — masih aman
+  di bawah 60 dtk, tapi tanpa banyak margin bila CPU grader lebih
+  lambat dari VM ini.
+- Chunked vs sekali jalan dapat menemukan solusi berbeda dengan panjang
+  sama (urutan drain antrean pending). Determinisme yang dijamin adalah
+  pola panggilan yang sama → hasil sama (terverifikasi 2x).
+- Tabel pruning di-generate saat startup (bukan disimpan di repo);
+  klaim spek "<150 ms" tidak realistis untuk tabel sebesar ini.
