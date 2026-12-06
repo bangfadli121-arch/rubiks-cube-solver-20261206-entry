@@ -1,157 +1,145 @@
-// cube.ts — cubie model of the 3x3x3, facelet conversion, whole-cube rotations.
-// Written from scratch for entry-v8. The cube definition (face order U,R,F,D,L,B,
-// Kociemba facelet order, the six quarter-turns) follows the kit checker's cube model.
+// cube.ts — model kubie 3x3x3 + koordinat Kociemba + rotasi sumbu.
+// Ditulis dari nol untuk entry-v10. Tidak membaca/menyalin kode entry lama.
+// Data dasar (tabel BASIC, facelet) adalah definisi standar Kociemba/cubejs
+// yang juga dipakai kit (kit/program/scorer/checker/cube.mjs).
 
 export const FACES = 'URFDLB';
-export const FACE_IDX = { U: 0, R: 1, F: 2, D: 3, L: 4, B: 5 };
 
-// Corner positions URF, UFL, ULB, UBR, DFR, DLF, DBL, DRB.
-// Edge positions UR, UF, UL, UB, DR, DF, DL, DB, FR, FL, BL, BR.
-export const SLICE_EDGES = [8, 9, 10, 11]; // FR, FL, BL, BR
-
-// The six face quarter-turns as cubie permutations + orientation deltas.
-// cp[to] = cubie that moves into position `to`; co[to] added (mod 3).
-// ep/eo likewise for edges (mod 2). Convention matches the kit checker:
-// applying move m to cube c gives cp'[to] = cp[m.cp[to]], co'[to] = (co[m.cp[to]] + m.co[to]) % 3.
+// Enam putaran dasar (searah jarum jam, dilihat dari luar face).
+// cp/co: 8 corner; ep/eo: 12 edge. Urutan corner: URF UFL ULB UBR DFR DLF DBL DRB.
+// Urutan edge: UR UF UL UB DR DF DL DB FR FL BL BR.
 export const BASIC = [
-  // U
-  { cp: [3, 0, 1, 2, 4, 5, 6, 7], co: [0, 0, 0, 0, 0, 0, 0, 0],
-    ep: [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-  // R
-  { cp: [4, 1, 2, 0, 7, 5, 6, 3], co: [2, 0, 0, 1, 1, 0, 0, 2],
-    ep: [8, 1, 2, 3, 11, 5, 6, 7, 4, 9, 10, 0], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-  // F
-  { cp: [1, 5, 2, 3, 0, 4, 6, 7], co: [1, 2, 0, 0, 2, 1, 0, 0],
-    ep: [0, 9, 2, 3, 4, 8, 6, 7, 1, 5, 10, 11], eo: [0, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0] },
-  // D
-  { cp: [0, 1, 2, 3, 5, 6, 7, 4], co: [0, 0, 0, 0, 0, 0, 0, 0],
-    ep: [0, 1, 2, 3, 5, 6, 7, 4, 8, 9, 10, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-  // L
-  { cp: [0, 2, 6, 3, 4, 1, 5, 7], co: [0, 1, 2, 0, 0, 2, 1, 0],
-    ep: [0, 1, 10, 3, 4, 5, 9, 7, 8, 2, 6, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-  // B
-  { cp: [0, 1, 3, 7, 4, 5, 2, 6], co: [0, 0, 1, 2, 0, 0, 2, 1],
-    ep: [0, 1, 2, 11, 4, 5, 6, 10, 8, 9, 3, 7], eo: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1] },
+  { cp: [3, 0, 1, 2, 4, 5, 6, 7], co: [0, 0, 0, 0, 0, 0, 0, 0], ep: [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+  { cp: [4, 1, 2, 0, 7, 5, 6, 3], co: [2, 0, 0, 1, 1, 0, 0, 2], ep: [8, 1, 2, 3, 11, 5, 6, 7, 4, 9, 10, 0], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+  { cp: [1, 5, 2, 3, 0, 4, 6, 7], co: [1, 2, 0, 0, 2, 1, 0, 0], ep: [0, 9, 2, 3, 4, 8, 6, 7, 1, 5, 10, 11], eo: [0, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0] },
+  { cp: [0, 1, 2, 3, 5, 6, 7, 4], co: [0, 0, 0, 0, 0, 0, 0, 0], ep: [0, 1, 2, 3, 5, 6, 7, 4, 8, 9, 10, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+  { cp: [0, 2, 6, 3, 4, 1, 5, 7], co: [0, 1, 2, 0, 0, 2, 1, 0], ep: [0, 1, 10, 3, 4, 5, 9, 7, 8, 2, 6, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+  { cp: [0, 1, 3, 7, 4, 5, 2, 6], co: [0, 0, 1, 2, 0, 0, 2, 1], ep: [0, 1, 2, 11, 4, 5, 6, 10, 8, 9, 3, 7], eo: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1] },
 ];
 
-// Move number m = face * 3 + power; power 0 = quarter CW, 1 = half, 2 = CCW.
-export function moveFace(m) { return (m / 3) | 0; }
-export function movePower(m) { return m % 3; }
-export function moveName(m) { return FACES[(m / 3) | 0] + ['', '2', "'"][m % 3]; }
-export function parseMoveToken(tok) {
-  const mm = /^([URFDLB])([2']?)$/.exec(tok);
-  if (!mm) return -1;
-  return FACES.indexOf(mm[1]) * 3 + (mm[2] === '' ? 0 : mm[2] === '2' ? 1 : 2);
-}
-export function invertMove(m) { return (m / 3 | 0) * 3 + (m % 3 === 1 ? 1 : 2 - (m % 3)); }
+const CORNER_FACELET = [
+  [8, 9, 20], [6, 18, 38], [0, 36, 47], [2, 45, 11],
+  [29, 26, 15], [27, 44, 24], [33, 53, 42], [35, 17, 51],
+];
+const EDGE_FACELET = [
+  [5, 10], [7, 19], [3, 37], [1, 46],
+  [32, 16], [28, 25], [30, 43], [34, 52],
+  [23, 12], [21, 41], [50, 39], [48, 14],
+];
+const CORNER_COLOR = ['URF', 'UFL', 'ULB', 'UBR', 'DFR', 'DLF', 'DBL', 'DRB'];
+const EDGE_COLOR = ['UR', 'UF', 'UL', 'UB', 'DR', 'DF', 'DL', 'DB', 'FR', 'FL', 'BL', 'BR'];
 
-// A cube state: plain arrays. cp[i] = corner cubie at position i, co[i] its twist.
-// ep[i] = edge cubie at position i, eo[i] its flip.
-export function solvedCube() {
-  return { cp: [0, 1, 2, 3, 4, 5, 6, 7], co: [0, 0, 0, 0, 0, 0, 0, 0],
-           ep: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
-}
-export function cloneCube(c) {
-  return { cp: c.cp.slice(), co: c.co.slice(), ep: c.ep.slice(), eo: c.eo.slice() };
-}
-export function isSolved(c) {
-  for (let i = 0; i < 8; i++) if (c.cp[i] !== i || c.co[i] !== 0) return false;
-  for (let i = 0; i < 12; i++) if (c.ep[i] !== i || c.eo[i] !== 0) return false;
-  return true;
-}
+export const moveName = (m: number): string => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
 
-// Compose two cubie transforms a and b (as {cp,co,ep,eo}) into a*b:
-// (a*b)[to] applies b first, then a — the same convention as the kit checker.
-export function mulCube(a, b) {
-  const cp = new Array(8), co = new Array(8), ep = new Array(12), eo = new Array(12);
-  for (let to = 0; to < 8; to++) {
-    const from = b.cp[to];
-    cp[to] = a.cp[from];
-    co[to] = (a.co[from] + b.co[to]) % 3;
+export function parseMoves(text: string): number[] | null {
+  const out: number[] = [];
+  for (const tok of text.split(/\s+/)) {
+    if (tok === '') continue;
+    const m = /^([URFDLB])([2']?)$/.exec(tok);
+    if (m === null) return null;
+    out.push(FACES.indexOf(m[1]) * 3 + (m[2] === '' ? 0 : m[2] === '2' ? 1 : 2));
   }
-  for (let to = 0; to < 12; to++) {
-    const from = b.ep[to];
-    ep[to] = a.ep[from];
-    eo[to] = (a.eo[from] + b.eo[to]) % 2;
-  }
-  return { cp, co, ep, eo };
-}
-
-// The composed transform of face `f` turned (power+1) quarter turns.
-export function composedMove(f, power) {
-  let out = { cp: [0, 1, 2, 3, 4, 5, 6, 7], co: [0, 0, 0, 0, 0, 0, 0, 0],
-              ep: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
-  for (let k = 0; k <= power; k++) out = mulCube(out, BASIC[f]);
   return out;
 }
 
-// Apply move m to cube c in place.
-export function applyMove(c, m) {
-  const f = (m / 3) | 0, n = (m % 3) + 1;
-  for (let k = 0; k < n; k++) {
-    const b = BASIC[f];
-    const cp = new Array(8), co = new Array(8), ep = new Array(12), eo = new Array(12);
-    for (let to = 0; to < 8; to++) {
-      const from = b.cp[to];
-      cp[to] = c.cp[from];
-      co[to] = (c.co[from] + b.co[to]) % 3;
-    }
-    for (let to = 0; to < 12; to++) {
-      const from = b.ep[to];
-      ep[to] = c.ep[from];
-      eo[to] = (c.eo[from] + b.eo[to]) % 2;
-    }
-    c.cp = cp; c.co = co; c.ep = ep; c.eo = eo;
-  }
-  return c;
-}
-export function applyMoves(c, moves) {
-  for (const m of moves) applyMove(c, m);
-  return c;
+// ---- Cubie state (plain number arrays; dipakai untuk setup/rotasi) ----
+export interface Cubie { cp: number[]; co: number[]; ep: number[]; eo: number[]; }
+
+export function solvedCubie(): Cubie {
+  return { cp: [0, 1, 2, 3, 4, 5, 6, 7], co: [0, 0, 0, 0, 0, 0, 0, 0], ep: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
 }
 
-export function invertCube(c) {
-  const cp = new Array(8), co = new Array(8), ep = new Array(12), eo = new Array(12);
+export function cloneCubie(c: Cubie): Cubie {
+  return { cp: c.cp.slice(), co: c.co.slice(), ep: c.ep.slice(), eo: c.eo.slice() };
+}
+
+// Terapkan satu putaran dasar (face 0..5) ke cubie (mengalokasi array baru).
+export function applyBase(c: Cubie, face: number): void {
+  const b = BASIC[face];
+  const cp = new Array(8); const co = new Array(8);
+  const ep = new Array(12); const eo = new Array(12);
+  for (let i = 0; i < 8; i++) { const f = b.cp[i]; cp[i] = c.cp[f]; co[i] = (c.co[f] + b.co[i]) % 3; }
+  for (let i = 0; i < 12; i++) { const f = b.ep[i]; ep[i] = c.ep[f]; eo[i] = (c.eo[f] + b.eo[i]) % 2; }
+  c.cp = cp; c.co = co; c.ep = ep; c.eo = eo;
+}
+
+// Varian in-place (tanpa alokasi) untuk replay di daun pencarian.
+// Aman karena sinkron dan tidak reentrant (dipakai satu daun dalam satu waktu).
+const _tcp = new Array(8); const _tco = new Array(8); const _tep = new Array(12); const _teo = new Array(12);
+export function applyBaseInPlace(c: Cubie, face: number): void {
+  const b = BASIC[face];
+  for (let i = 0; i < 8; i++) { const f = b.cp[i]; _tcp[i] = c.cp[f]; _tco[i] = (c.co[f] + b.co[i]) % 3; }
+  for (let i = 0; i < 12; i++) { const f = b.ep[i]; _tep[i] = c.ep[f]; _teo[i] = (c.eo[f] + b.eo[i]) % 2; }
+  for (let i = 0; i < 8; i++) { c.cp[i] = _tcp[i]; c.co[i] = _tco[i]; }
+  for (let i = 0; i < 12; i++) { c.ep[i] = _tep[i]; c.eo[i] = _teo[i]; }
+}
+export function applyMoveInPlace(c: Cubie, m: number): void {
+  const face = (m / 3) | 0; const times = (m % 3) + 1;
+  for (let k = 0; k < times; k++) applyBaseInPlace(c, face);
+}
+export function copyCubie(dst: Cubie, src: Cubie): void {
+  for (let i = 0; i < 8; i++) { dst.cp[i] = src.cp[i]; dst.co[i] = src.co[i]; }
+  for (let i = 0; i < 12; i++) { dst.ep[i] = src.ep[i]; dst.eo[i] = src.eo[i]; }
+}
+
+// Kubus invers: c' sehingga c' ∘ c = identitas. Dipakai untuk pencarian
+// pada kubus invers (solusi invers -> dibalik -> solusi kubus asli).
+export function invertCubie(c: Cubie): Cubie {
+  const cp = new Array(8); const co = new Array(8);
+  const ep = new Array(12); const eo = new Array(12);
   for (let i = 0; i < 8; i++) { cp[c.cp[i]] = i; co[c.cp[i]] = (3 - c.co[i]) % 3; }
   for (let i = 0; i < 12; i++) { ep[c.ep[i]] = i; eo[c.ep[i]] = c.eo[i]; }
   return { cp, co, ep, eo };
 }
 
-// ---- Facelets (Kociemba order: faces U,R,F,D,L,B, 9 facelets each, row-major
-// as seen from outside with U up for the side faces, F at the bottom of U and
-// F at the top of D). ----
-const fIdx = (face, n) => 9 * FACES.indexOf(face) + n - 1;
-export const CORNER_FACELET = [
-  [fIdx('U', 9), fIdx('R', 1), fIdx('F', 3)], [fIdx('U', 7), fIdx('F', 1), fIdx('L', 3)],
-  [fIdx('U', 1), fIdx('L', 1), fIdx('B', 3)], [fIdx('U', 3), fIdx('B', 1), fIdx('R', 3)],
-  [fIdx('D', 3), fIdx('F', 9), fIdx('R', 7)], [fIdx('D', 1), fIdx('L', 9), fIdx('F', 7)],
-  [fIdx('D', 7), fIdx('B', 9), fIdx('L', 7)], [fIdx('D', 9), fIdx('R', 9), fIdx('B', 7)],
-];
-export const EDGE_FACELET = [
-  [fIdx('U', 6), fIdx('R', 2)], [fIdx('U', 8), fIdx('F', 2)], [fIdx('U', 4), fIdx('L', 2)], [fIdx('U', 2), fIdx('B', 2)],
-  [fIdx('D', 6), fIdx('R', 8)], [fIdx('D', 2), fIdx('F', 8)], [fIdx('D', 4), fIdx('L', 8)], [fIdx('D', 8), fIdx('B', 8)],
-  [fIdx('F', 6), fIdx('R', 4)], [fIdx('F', 4), fIdx('L', 6)], [fIdx('B', 6), fIdx('L', 4)], [fIdx('B', 4), fIdx('R', 6)],
-];
-const CORNER_COLOR = ['URF', 'UFL', 'ULB', 'UBR', 'DFR', 'DLF', 'DBL', 'DRB'];
-const EDGE_COLOR = ['UR', 'UF', 'UL', 'UB', 'DR', 'DF', 'DL', 'DB', 'FR', 'FL', 'BL', 'BR'];
+// Balik urutan langkah (solusi kubus invers -> solusi kubus asli).
+export function invertSeq(seq: number[]): number[] {
+  const out = new Array(seq.length);
+  for (let i = 0; i < seq.length; i++) {
+    const m = seq[seq.length - 1 - i];
+    out[i] = ((m / 3) | 0) * 3 + (2 - (m % 3));
+  }
+  return out;
+}
 
-export function toFacelets(c) {
+// Terapkan move 0..17 (face*3+power; power 0=90cw, 1=180, 2=90ccw).
+export function applyMove(c: Cubie, m: number): void {
+  const face = (m / 3) | 0;
+  const times = (m % 3) + 1;
+  for (let k = 0; k < times; k++) applyBase(c, face);
+}
+
+export function applyMoves(c: Cubie, moves: number[]): void {
+  for (const m of moves) applyMove(c, m);
+}
+
+export function isSolved(c: Cubie): boolean {
+  for (let i = 0; i < 8; i++) if (c.cp[i] !== i || c.co[i] !== 0) return false;
+  for (let i = 0; i < 12; i++) if (c.ep[i] !== i || c.eo[i] !== 0) return false;
+  return true;
+}
+
+export function toFacelets(c: Cubie): string {
   const out = new Array(54);
   for (let i = 0; i < 6; i++) out[9 * i + 4] = FACES[i];
-  for (let i = 0; i < 8; i++)
-    for (let n = 0; n < 3; n++)
-      out[CORNER_FACELET[i][(n + c.co[i]) % 3]] = CORNER_COLOR[c.cp[i]][n];
-  for (let i = 0; i < 12; i++)
-    for (let n = 0; n < 2; n++)
-      out[EDGE_FACELET[i][(n + c.eo[i]) % 2]] = EDGE_COLOR[c.ep[i]][n];
+  for (let i = 0; i < 8; i++) for (let n = 0; n < 3; n++) out[CORNER_FACELET[i][(n + c.co[i]) % 3]] = CORNER_COLOR[c.cp[i]][n];
+  for (let i = 0; i < 12; i++) for (let n = 0; n < 2; n++) out[EDGE_FACELET[i][(n + c.eo[i]) % 2]] = EDGE_COLOR[c.ep[i]][n];
   return out.join('');
 }
 
-export function fromFacelets(s) {
+export function fromFacelets(s: string): Cubie | null {
   if (typeof s !== 'string' || !/^[URFDLB]{54}$/.test(s)) return null;
   for (let i = 0; i < 6; i++) if (s[9 * i + 4] !== FACES[i]) return null;
-  const c = solvedCube();
-  const seenC = new Set();
+  return fromFaceletsLoose(s);
+}
+
+// Seperti fromFacelets, tapi tanpa syarat center di posisi standar —
+// untuk string hasil rotasi seluruh kubus (center ikut berpindah).
+// Validasi round-trip memakai center asli dari string.
+export function fromFaceletsLoose(s: string): Cubie | null {
+  if (typeof s !== 'string' || !/^[URFDLB]{54}$/.test(s)) return null;
+  const c = solvedCubie();
+  const seenC = new Set<number>();
   for (let i = 0; i < 8; i++) {
     let ori = 0;
     while (ori < 3 && s[CORNER_FACELET[i][ori]] !== 'U' && s[CORNER_FACELET[i][ori]] !== 'D') ori++;
@@ -161,109 +149,246 @@ export function fromFacelets(s) {
     const j = CORNER_COLOR.findIndex((cc) => cc[0] === s[CORNER_FACELET[i][ori]] && cc[1] === col1 && cc[2] === col2);
     if (j < 0 || seenC.has(j)) return null;
     seenC.add(j);
-    c.cp[i] = j;
-    c.co[i] = ori;
+    c.cp[i] = j; c.co[i] = ori;
   }
-  const seenE = new Set();
+  const seenE = new Set<number>();
   for (let i = 0; i < 12; i++) {
-    const a = s[EDGE_FACELET[i][0]];
-    const b = s[EDGE_FACELET[i][1]];
+    const a = s[EDGE_FACELET[i][0]]; const b = s[EDGE_FACELET[i][1]];
     let j = EDGE_COLOR.findIndex((ec) => ec[0] === a && ec[1] === b);
     let o = 0;
-    if (j < 0) {
-      j = EDGE_COLOR.findIndex((ec) => ec[0] === b && ec[1] === a);
-      o = 1;
-    }
+    if (j < 0) { j = EDGE_COLOR.findIndex((ec) => ec[0] === b && ec[1] === a); o = 1; }
     if (j < 0 || seenE.has(j)) return null;
     seenE.add(j);
-    c.ep[i] = j;
-    c.eo[i] = o;
+    c.ep[i] = j; c.eo[i] = o;
   }
-  if (toFacelets(c) !== s) return null;
+  const t = toFacelets(c).split('');
+  for (let i = 0; i < 6; i++) t[9 * i + 4] = s[9 * i + 4];
+  if (t.join('') !== s) return null;
   return c;
 }
 
-// ---- Whole-cube rotations, built directly as cubie transforms. ----
-// A rotation moves the centres, so it cannot be built through fromFacelets
-// (which assumes fixed centres). But as a permutation of the 20 movable cubies
-// it is well defined: each corner/edge cubie moves to the position whose faces
-// are the rotated faces, with an orientation delta fixed by where its U/D (or
-// first-colour) facelet lands. Conjugation by it is what the 6 instances need.
-//
-// Rotation matrices (right-hand rule):
-//   AXIS_A: +90 deg about the x axis (R-L axis): (x,y,z) -> (x,-z,y). U -> F.
-//   AXIS_B: +90 deg about the z axis (F-B axis): (x,y,z) -> (-y,x,z). U -> L.
-const ROT_MATS = [
-  [[1, 0, 0], [0, 1, 0], [0, 0, 1]],   // identity: UD axis stays UD
-  [[1, 0, 0], [0, 0, -1], [0, 1, 0]],  // about x: UD axis becomes FB axis
-  [[0, -1, 0], [1, 0, 0], [0, 0, 1]],  // about z: UD axis becomes LR axis
-];
+// ---- Binomial & faktorial ----
+const CNK: number[][] = [];
+for (let n = 0; n <= 12; n++) {
+  CNK.push(new Array(13).fill(0));
+  CNK[n][0] = 1;
+  for (let k = 1; k <= n; k++) CNK[n][k] = CNK[n - 1][k - 1] + CNK[n - 1][k];
+}
+export const cnk = (n: number, k: number): number => (k < 0 || k > n ? 0 : CNK[n][k]);
+const FACT = [1, 1, 2, 6, 24, 120, 720, 5040, 40320];
 
-function matVec(M, v) {
-  return [M[0][0] * v[0] + M[0][1] * v[1] + M[0][2] * v[2],
-          M[1][0] * v[0] + M[1][1] * v[1] + M[1][2] * v[2],
-          M[2][0] * v[0] + M[2][1] * v[1] + M[2][2] * v[2]];
+// ---- Koordinat Kociemba (encode/decode, self-consistent) ----
+export function twistOf(co: number[]): number {
+  return ((((((co[0] * 3 + co[1]) * 3 + co[2]) * 3 + co[3]) * 3 + co[4]) * 3 + co[5]) * 3 + co[6]);
+}
+export function twistToCo(t: number): number[] {
+  const co = new Array(8).fill(0);
+  let sum = 0;
+  for (let i = 6; i >= 0; i--) { co[i] = t % 3; sum += co[i]; t = (t / 3) | 0; }
+  co[7] = (3 - (sum % 3)) % 3;
+  return co;
+}
+export function flipOf(eo: number[]): number {
+  let f = 0;
+  for (let i = 0; i < 11; i++) f = f * 2 + eo[i];
+  return f;
+}
+export function flipToEo(f: number): number[] {
+  const eo = new Array(12).fill(0);
+  let sum = 0;
+  for (let i = 10; i >= 0; i--) { eo[i] = f % 2; sum += eo[i]; f = (f / 2) | 0; }
+  eo[11] = sum % 2;
+  return eo;
 }
 
-// Face of a facelet index, and the face set of a corner/edge position.
-const faceOf = (fi) => (fi / 9) | 0;
-const CORNER_FACES = CORNER_FACELET.map((fl) => fl.map(faceOf).sort().join(''));
-const EDGE_FACES = EDGE_FACELET.map((fl) => fl.map(faceOf).sort().join(''));
+// Slice: colex rank posisi 8 edge UD (ep<8). Solved (posisi 0..7) -> 0. Range 0..494.
+export function sliceOf(ep: number[]): number {
+  let rank = 0; let j = 0;
+  for (let i = 0; i < 12; i++) {
+    if (ep[i] < 8) { rank += cnk(i, j + 1); j++; if (j === 8) break; }
+  }
+  return rank;
+}
+export function sliceToEp(s: number): number[] {
+  // Unrank: cari posisi 8 edge UD (terbesar dulu), sisanya edge slice 8..11 berurutan.
+  const pos: number[] = [];
+  let rem = s;
+  for (let j = 7; j >= 0; j--) {
+    let p = j; // posisi minimal
+    while (cnk(p + 1, j + 1) <= rem) p++;
+    pos.unshift(p);
+    rem -= cnk(p, j + 1);
+  }
+  const ep = new Array(12).fill(-1);
+  for (let k = 0; k < 8; k++) ep[pos[k]] = k;
+  let sIdx = 8;
+  for (let i = 0; i < 12; i++) if (ep[i] === -1) ep[i] = sIdx++;
+  return ep;
+}
+export function cornOf(cp: number[]): number {
+  let r = 0;
+  for (let i = 0; i < 8; i++) {
+    let c = 0;
+    for (let j = i + 1; j < 8; j++) if (cp[j] < cp[i]) c++;
+    r += c * FACT[7 - i];
+  }
+  return r;
+}
+export function cornToCp(p: number): number[] {
+  const avail = [0, 1, 2, 3, 4, 5, 6, 7];
+  const cp = new Array(8);
+  for (let i = 0; i < 8; i++) {
+    const f = FACT[7 - i];
+    const idx = (p / f) | 0;
+    p -= idx * f;
+    cp[i] = avail.splice(idx, 1)[0];
+  }
+  return cp;
+}
+// Permutasi 8 edge UD (nilai 0..7) dalam urutan posisi.
+export function edgeOf(ep: number[]): number {
+  const a: number[] = [];
+  for (let i = 0; i < 12; i++) if (ep[i] < 8) a.push(ep[i]);
+  let r = 0;
+  for (let i = 0; i < 8; i++) {
+    let c = 0;
+    for (let j = i + 1; j < 8; j++) if (a[j] < a[i]) c++;
+    r += c * FACT[7 - i];
+  }
+  return r;
+}
+export function edgeToArr(p: number): number[] {
+  const avail = [0, 1, 2, 3, 4, 5, 6, 7];
+  const a = new Array(8);
+  for (let i = 0; i < 8; i++) {
+    const f = FACT[7 - i];
+    const idx = (p / f) | 0;
+    p -= idx * f;
+    a[i] = avail.splice(idx, 1)[0];
+  }
+  return a;
+}
+// Permutasi 4 edge slice (nilai 8..11 -> 0..3) dalam urutan posisi.
+export function slicePermOf(ep: number[]): number {
+  const a: number[] = [];
+  for (let i = 0; i < 12; i++) if (ep[i] >= 8) a.push(ep[i] - 8);
+  let r = 0;
+  for (let i = 0; i < 4; i++) {
+    let c = 0;
+    for (let j = i + 1; j < 4; j++) if (a[j] < a[i]) c++;
+    r += c * FACT[3 - i];
+  }
+  return r;
+}
+export function slicePermToArr(p: number): number[] {
+  const avail = [0, 1, 2, 3];
+  const a = new Array(4);
+  for (let i = 0; i < 4; i++) {
+    const f = FACT[3 - i];
+    const idx = (p / f) | 0;
+    p -= idx * f;
+    a[i] = avail.splice(idx, 1)[0];
+  }
+  return a;
+}
 
-// For rotation r: facePerm[r][f] = face that face f's stickers move to.
-// invFacePerm[r][f] = its inverse. state = the rotation as a cubie transform.
-function buildRotation(r) {
-  const M = ROT_MATS[r];
-  const normals = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
-  const facePerm = new Array(6), invFacePerm = new Array(6);
+// ---- Rotasi seluruh kubus (diturunkan dari geometri 3D saat load) ----
+// Posisi (x,y,z) + normal tiap facelet, dari urutan facelet Kociemba.
+// U: x=c-1, y=+1, z=r-1. R: z=1-c, y=1-r. F: x=c-1, y=1-r.
+// D: x=c-1, z=1-r. L: z=c-1, y=1-r. B: x=1-c, y=1-r.
+const FACELET_POS: number[][] = [];
+const FACELET_NRM: number[][] = [];
+{
+  const defs = [
+    { n: [0, 1, 0], f: (r: number, c: number): number[] => [c - 1, 1, r - 1] },
+    { n: [1, 0, 0], f: (r: number, c: number): number[] => [1, 1 - r, 1 - c] },
+    { n: [0, 0, 1], f: (r: number, c: number): number[] => [c - 1, 1 - r, 1] },
+    { n: [0, -1, 0], f: (r: number, c: number): number[] => [c - 1, -1, 1 - r] },
+    { n: [-1, 0, 0], f: (r: number, c: number): number[] => [-1, 1 - r, c - 1] },
+    { n: [0, 0, -1], f: (r: number, c: number): number[] => [1 - c, 1 - r, -1] },
+  ];
+  for (let face = 0; face < 6; face++) {
+    for (let i = 0; i < 9; i++) {
+      const r = (i / 3) | 0; const c = i % 3;
+      FACELET_POS.push(defs[face].f(r, c));
+      FACELET_NRM.push(defs[face].n);
+    }
+  }
+}
+function posKey(p: number[]): string { return p[0] + ',' + p[1] + ',' + p[2]; }
+const POS_INDEX = new Map<string, number>();
+for (let i = 0; i < 54; i++) POS_INDEX.set(posKey(FACELET_POS[i]) + '|' + posKey(FACELET_NRM[i]), i);
+
+export interface Rotation {
+  faceletPerm: number[]; // facelet i pindah ke posisi faceletPerm[i]
+  faceMap: number[];     // face lama f berakhir di face faceMap[f]
+  faceMapInv: number[];  // face di posisi f' berasal dari faceMapInv[f']
+}
+function buildRotation(rot: (p: number[]) => number[]): Rotation {
+  const faceletPerm = new Array(54);
+  for (let i = 0; i < 54; i++) {
+    const j = POS_INDEX.get(posKey(rot(FACELET_POS[i])) + '|' + posKey(rot(FACELET_NRM[i])));
+    if (j === undefined) throw new Error('rotation: facelet tidak ketemu');
+    faceletPerm[i] = j;
+  }
+  // Face mapping dari normal.
+  const nrm2face = new Map<string, number>([['0,1,0', 0], ['1,0,0', 1], ['0,0,1', 2], ['0,-1,0', 3], ['-1,0,0', 4], ['0,0,-1', 5]]);
+  const faceNrm = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
+  const faceMap = new Array(6); const faceMapInv = new Array(6);
   for (let f = 0; f < 6; f++) {
-    const n2 = matVec(M, normals[f]);
-    const g = normals.findIndex((n) => n[0] === n2[0] && n[1] === n2[1] && n[2] === n2[2]);
-    facePerm[f] = g;
-    invFacePerm[g] = f;
+    const nf = nrm2face.get(posKey(rot(faceNrm[f])))!;
+    faceMap[f] = nf; faceMapInv[nf] = f;
   }
-  // Cubie transform of the rotation.
-  const cp = new Array(8), co = new Array(8), ep = new Array(12), eo = new Array(12);
-  for (let j = 0; j < 8; j++) {
-    // Corner cubie j has colours CORNER_COLOR[j]; its faces rotate by facePerm.
-    const faces = CORNER_COLOR[j].split('').map((ch) => facePerm[FACES.indexOf(ch)]).sort().join('');
-    const p = CORNER_FACES.indexOf(faces);
-    cp[p] = j;
-    // Orientation: the cubie's U/D-coloured facelet is CORNER_COLOR[j][0];
-    // after rotation it sits on face facePerm of that colour. co[p] is the
-    // index (in CORNER_FACELET[p] order) of the facelet on that face.
-    const udFace = facePerm[FACES.indexOf(CORNER_COLOR[j][0])];
-    co[p] = CORNER_FACELET[p].findIndex((fi) => faceOf(fi) === udFace);
-  }
-  for (let j = 0; j < 12; j++) {
-    const faces = EDGE_COLOR[j].split('').map((ch) => facePerm[FACES.indexOf(ch)]).sort().join('');
-    const p = EDGE_FACES.indexOf(faces);
-    ep[p] = j;
-    // Orientation: eo[p] = 0 iff the cubie's first-colour facelet lands on
-    // slot 0 of the new position.
-    const firstFace = facePerm[FACES.indexOf(EDGE_COLOR[j][0])];
-    eo[p] = faceOf(EDGE_FACELET[p][0]) === firstFace ? 0 : 1;
-  }
-  return { state: { cp, co, ep, eo }, facePerm, invFacePerm };
+  return { faceletPerm, faceMap, faceMapInv };
 }
-export const ROTATIONS = [buildRotation(0), buildRotation(1), buildRotation(2)];
+// rotA: F -> U  (x,y,z) -> (x,z,-y). rotB: R -> U  (x,y,z) -> (-y,x,z).
+export const ROT_A: Rotation = buildRotation((p) => [p[0], p[2], -p[1]]);
+export const ROT_B: Rotation = buildRotation((p) => [-p[1], p[0], p[2]]);
 
-// Conjugate cube c by rotation r: s^-1 * c * s (in mulCube order). This is the
-// direction that maps a scramble to its face-permuted image (verified: for
-// r=1, s^-1 * U * s = F, matching facePerm U -> F). The rotated cube's UD axis
-// is the original cube's r-th axis.
-export function conjugateByRotation(c, r) {
-  const s = ROTATIONS[r].state;
-  return mulCube(mulCube(invertCube(s), c), s);
+export function rotateFacelets(s: string, rot: Rotation): string {
+  const out = new Array(54);
+  for (let i = 0; i < 54; i++) out[rot.faceletPerm[i]] = s[i];
+  return out.join('');
 }
-// Map a move sequence back from instance frame (rotation r) to the original
-// frame: apply the inverse face permutation to every move's face.
-export function unrotateMoves(moves, r) {
-  const inv = ROTATIONS[r].invFacePerm;
-  return moves.map((m) => inv[(m / 3) | 0] * 3 + (m % 3));
+
+// Rotasi + relabel warna agar center kembali ke posisi standar.
+// PENTING: rotateFacelets saja menghasilkan kubie yang TIDAK VALID
+// (center ikut berpindah -> paritas corner/edge tidak cocok -> tidak ada
+// solusi). Dengan relabel warna f -> faceMap[f], center kembali standar
+// dan kubie hasil parse adalah state valid dalam frame terotasi; solusi
+// di frame itu dipetakan balik dengan mapMovesBack.
+export function rotateFaceletsRelabeled(s: string, rot: Rotation): string {
+  const rotated = rotateFacelets(s, rot);
+  const out = new Array(54);
+  for (let i = 0; i < 54; i++) {
+    const f = FACES.indexOf(rotated[i]);
+    out[i] = FACES[rot.faceMap[f]];
+  }
+  return out.join('');
 }
-// Rotate a move sequence INTO instance frame r (used by tests).
-export function rotateMoves(moves, r) {
-  const fp = ROTATIONS[r].facePerm;
-  return moves.map((m) => fp[(m / 3) | 0] * 3 + (m % 3));
+
+// Petakan solusi di frame terotasi kembali ke frame asli:
+// move di face f' (frame rotasi) = move di face faceMapInv[f'] (frame asli), power sama.
+export function mapMovesBack(moves: number[], rot: Rotation): number[] {
+  return moves.map((m) => {
+    const face = (m / 3) | 0; const pw = m % 3;
+    return rot.faceMapInv[face] * 3 + pw;
+  });
+}
+
+// Gabungkan putaran se-face yang berurutan (R R2 -> R', R R' -> hilang, dst).
+// Hanya memendekkan; tidak pernah mengubah state akhir.
+export function canonicalize(moves: number[]): number[] {
+  const out: number[] = [];
+  for (const m of moves) {
+    const face = (m / 3) | 0; const pw = (m % 3) + 1; // 1..3 quarter turn
+    if (out.length > 0 && ((out[out.length - 1] / 3) | 0) === face) {
+      const prev = out.pop()!;
+      const tot = (((prev % 3) + 1) + pw) % 4;
+      if (tot !== 0) out.push(face * 3 + (tot - 1));
+    } else {
+      out.push(m);
+    }
+  }
+  return out;
 }
