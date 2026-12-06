@@ -1,306 +1,342 @@
-// search.ts — two-phase Kociemba solver: 6 instances (3 slice axes x {cube,
-// inverse}) sharing one global bound, synchronised iterative deepening on the
-// phase-1 length, bounded phase-2 IDA*. The phase-1 DFS uses an explicit stack
-// so a session can be paused and resumed exactly (zero wasted nodes), which is
-// what makes the big-chunk hard-cube mitigation cheap.
-// Written from scratch for entry-v8.
-import { applyMove, applyMoves, cloneCube, conjugateByRotation, invertCube, invertMove, moveFace, unrotateMoves } from './cube.ts';
-import { cornPermOf, slicePermOf, twistOf, flipOf, sliceOf, udEdgePermOf } from './tables.ts';
+// search.ts — two-phase Kociemba, 3-axis round-robin anytime, budget node count.
+// Ditulis dari nol untuk entry-v10. Budget SELALU node count (tanpa wall clock).
+// Deterministik: semua urutan dan alokasi adalah fungsi dari input + node count.
+// Hot loop: tabel di-locals, heuristik inline + short-circuit, iterasi move
+// lewat bitmask (tanpa pemanggilan fungsi per percobaan), replay daun tanpa alokasi.
 
-// Phase-2 move numbers (must match tables.ts P2) and their faces.
-export const P2 = [0, 1, 2, 9, 10, 11, 4, 13, 7, 16];
-const P2_FACE = [0, 0, 0, 3, 3, 3, 1, 4, 2, 5];
+import { copyCubie, applyMoveInPlace, twistOf, flipOf, sliceOf, cornOf, edgeOf, slicePermOf, canonicalize, mapMovesBack, invertSeq, rotateFaceletsRelabeled, fromFacelets, toFacelets, invertCubie, solvedCubie, ROT_A, ROT_B } from './cube.ts';
+import type { Cubie, Rotation } from './cube.ts';
+import { P2_MOVES } from './tables.ts';
+import type { Tables } from './tables.ts';
 
-// Merge adjacent same-face turns (U U -> U2, U U' -> cancel, ...).
-export function canonicalize(moves) {
-  const st = [];
-  for (const m of moves) {
-    const f = (m / 3) | 0, t = (m % 3) + 1;
-    if (st.length && st[st.length - 1][0] === f) {
-      const nt = (st[st.length - 1][1] + t) % 4;
-      if (nt === 0) st.pop();
-      else st[st.length - 1][1] = nt;
-    } else st.push([f, t]);
-  }
-  return st.map(([f, t]) => f * 3 + (t - 1));
+export const CHUNK = 250_000; // node per giliran satu sumbu
+const MAX_L1 = 13; // kedalaman phase-1 maksimum
+const OPP = [3, 4, 5, 0, 1, 2]; // face berlawanan: U<->D, R<->L, F<->B
+
+// Langkah diizinkan setelah `last`: bukan face yang sama; face berlawanan
+// hanya bila indeks move lebih besar (pasangan komutatif dienumerasi sekali).
+function allowed(m: number, last: number): boolean {
+  if (last < 0) return true;
+  const f = (m / 3) | 0; const lf = (last / 3) | 0;
+  if (f === lf) return false;
+  if (f === OPP[lf] && m < last) return false;
+  return true;
 }
 
-export function pointsFor(moves, par) {
-  if (moves <= par) return 1000;
-  return 200 + 800 * (par / moves) * (par / moves);
+// Bitmask move yang diizinkan setelah move `last` (index last+1; 0 = awal).
+const ALLOWED_MASK = new Int32Array(19);
+for (let last = -1; last < 18; last++) {
+  let mask = 0;
+  for (let m = 0; m < 18; m++) if (allowed(m, last)) mask |= (1 << m);
+  ALLOWED_MASK[last + 1] = mask;
+}
+// Bitmask atas indeks k (0..9) di P2_MOVES.
+const P2_ALLOWED_MASK = new Int32Array(19);
+for (let last = -1; last < 18; last++) {
+  let mask = 0;
+  for (let k = 0; k < 10; k++) if (allowed(P2_MOVES[k], last)) mask |= (1 << k);
+  P2_ALLOWED_MASK[last + 1] = mask;
 }
 
-// One search session for a single cube. All budgets are node counts.
-export function makeSession(cube, tables, par) {
-  const instances = [];
-  for (let r = 0; r < 3; r++) {
-    const rot = conjugateByRotation(cube, r);
-    for (let inv = 0; inv < 2; inv++) {
-      const c = inv ? invertCube(rot) : rot;
-      const tw = twistOf(c), fl = flipOf(c), sl = sliceOf(c);
-      const minLB = Math.max(
-        tables.pr.pTwistSlice[tw * 495 + sl],
-        tables.pr.pFlipSlice[fl * 495 + sl],
-        tables.pr.pTwistFlip[tw * 2048 + fl]);
-      instances.push({ cube: c, rot: r, inv: !!inv, twist: tw, flip: fl, slice: sl, minLB });
+export interface Phase2Result { found: boolean; cutoff: boolean; seq: number[]; nodes: number; }
+
+// Stack fase-2 dipakai ulang (modul-level; pemanggilan sinkron, tidak reentrant).
+const P2_MAXD = 24;
+const p2C = new Int32Array(P2_MAXD + 1); const p2E = new Int32Array(P2_MAXD + 1); const p2S = new Int32Array(P2_MAXD + 1);
+const p2Last = new Int32Array(P2_MAXD + 1); const p2Mask = new Int32Array(P2_MAXD + 1); const p2Seq = new Int32Array(P2_MAXD + 1);
+
+// IDA* fase-2: dari (corn, edge, sliceP) ke (0,0,0), maks dMax langkah.
+// Node budget: kalau habis di tengah -> cutoff (pemanggil antre ulang).
+export function phase2(t: Tables, corn0: number, edge0: number, sp0: number, dMax: number, nodeBudget: number): Phase2Result {
+  // Diameter fase-2 = 18 langkah; batas lebih besar tidak pernah diperlukan.
+  if (dMax > 18) dMax = 18;
+  const cornMove = t.cornMove; const edgeMove = t.edgeMove; const slicePermMove = t.slicePermMove;
+  const pCS = t.pCornSlice; const pES = t.pEdgeSlice;
+  p2C[0] = corn0; p2E[0] = edge0; p2S[0] = sp0; p2Last[0] = -1; p2Mask[0] = P2_ALLOWED_MASK[0];
+  let d = 0; let nodes = 0;
+  if (corn0 === 0 && edge0 === 0 && sp0 === 0) return { found: true, cutoff: false, seq: [], nodes: 0 };
+  for (;;) {
+    if (d > 0 && p2C[d] === 0 && p2E[d] === 0 && p2S[d] === 0) {
+      return { found: true, cutoff: false, seq: Array.from(p2Seq.slice(0, d)), nodes };
     }
-  }
-  let minL = 99;
-  for (const inst of instances) if (inst.minLB < minL) minL = inst.minLB;
-  return {
-    tables, par,
-    instances,
-    best: 21, bestSeq: null, firstSolvedAt: -1,
-    L: minL, k: 0,
-    d: 0, inPair: false,
-    tw: new Int16Array(40), fl: new Int16Array(40), sl: new Int16Array(40),
-    mv: new Int8Array(40), nxt: new Uint8Array(40),
-    nodes: 0, nodeLimit: 0, aborted: false, pending: null,
-    done: false, fallback: false,
-    hardGrants: 0, stallChunks: 0,
-    stats: { candidates: 0, phase2runs: 0, phase2nodes: 0, phase2Aborts: 0, phase2Wasted: 0, rounds: {} },
-  };
-}
-
-function startPair(sess) {
-  // Advance (L,k) to the next pair that can contribute (L >= instance minLB).
-  // Only called when NOT mid-pair: it (re)initialises the DFS root state.
-  while (true) {
-    const maxL = sess.fallback ? 16 : 13;
-    if (sess.L > maxL || sess.L > sess.best - 1) { sess.done = true; return false; }
-    if (sess.best <= sess.par) { sess.done = true; return false; }
-    const inst = sess.instances[sess.k];
-    if (sess.L >= inst.minLB) {
-      sess.d = 0;
-      sess.tw[0] = inst.twist; sess.fl[0] = inst.flip; sess.sl[0] = inst.slice;
-      sess.nxt[0] = 0;
-      sess.inPair = true;
-      return true;
-    }
-    sess.k++;
-    if (sess.k === 6) { sess.k = 0; sess.L++; }
-  }
-}
-
-// Make sure a usable pair is open before the DFS runs. If we are mid-pair,
-// the DFS state is left exactly as it was (no reset — this is what makes
-// resume exact); the pair is only abandoned when it can no longer contribute
-// (best dropped below L+1, or L passed the max).
-function ensurePair(sess) {
-  if (sess.inPair) {
-    const maxL = sess.fallback ? 16 : 13;
-    if (sess.L <= maxL && sess.L <= sess.best - 1 && sess.best > sess.par) return true;
-    sess.inPair = false;
-  }
-  return startPair(sess);
-}
-
-function advancePair(sess) {
-  sess.inPair = false;
-  sess.k++;
-  if (sess.k === 6) { sess.k = 0; sess.L++; }
-  return startPair(sess);
-}
-
-// Phase-2 IDA* on coordinates. Returns the move sequence (instance frame) or null.
-function phase2Search(sess, cp, ep, sp, lb, maxD) {
-  const { cornPermMove, udEdgeMove, slicePermMove } = sess.tables.mt;
-  const { pCornSlice, pEdgeSlice } = sess.tables.pr;
-  const stack = new Array(32);
-  const dfs = (c0, e0, s0, depth, lastFace, d) => {
-    if (sess.nodes >= sess.nodeLimit) { sess.aborted = true; return null; }
-    if (depth === 0) return (c0 === 0 && e0 === 0 && s0 === 0) ? stack.slice(0, d) : null;
-    const h = pCornSlice[c0 * 24 + s0] > pEdgeSlice[e0 * 24 + s0]
-      ? pCornSlice[c0 * 24 + s0] : pEdgeSlice[e0 * 24 + s0];
-    if (h > depth) return null;
-    for (let k = 0; k < 10; k++) {
-      const f = P2_FACE[k];
-      if (f === lastFace) continue;
-      if (lastFace === 0 && f === 3) continue;
-      if (lastFace === 1 && f === 4) continue;
-      if (lastFace === 2 && f === 5) continue;
-      sess.nodes++;
-      sess.stats.phase2nodes++;
-      const nc = cornPermMove[c0 * 10 + k];
-      const ne = udEdgeMove[e0 * 10 + k];
-      const ns = slicePermMove[s0 * 10 + k];
-      stack[d] = P2[k];
-      const r = dfs(nc, ne, ns, depth - 1, f, d + 1);
-      if (r !== null) return r;
-      if (sess.aborted) return null;
-    }
-    return null;
-  };
-  const entryNodes = sess.nodes;
-  for (let d = lb; d <= maxD; d++) {
-    sess.stats.phase2runs++;
-    const r = dfs(cp, ep, sp, d, -1, 0);
-    if (r !== null) return r;
-    if (sess.aborted) { sess.stats.phase2Aborts++; sess.stats.phase2Wasted += sess.nodes - entryNodes; return null; }
-  }
-  return null;
-}
-
-// A phase-1 solution was found at depth L: try to complete it in phase 2.
-// `seq` is the phase-1 move list (instance frame), (cp, ep, sp) the phase-2
-// coordinates, lb the phase-2 lower bound, instIdx the instance it came from.
-// If the phase-2 search is cut off by the node limit, the candidate is stored
-// in sess.pending instead of being lost or re-enumerated: the next chunk
-// retries it first, so resuming wastes zero nodes.
-function tryCandidateSeq(sess, seq, cp, ep, sp, lb, instIdx) {
-  const L = seq.length;
-  const inst = sess.instances[instIdx];
-  if (L + lb >= sess.best) return;
-  const q = phase2Search(sess, cp, ep, sp, lb, sess.best - 1 - L);
-  if (q === null) {
-    if (sess.aborted) sess.pending = { seq, cp, ep, sp, lb, inst: instIdx };
-    return;
-  }
-  const full = canonicalize(seq.concat(q));
-  if (full.length < sess.best) {
-    if (sess.bestSeq === null) sess.firstSolvedAt = sess.nodes;
-    sess.best = full.length;
-    let back = full;
-    if (inst.inv) back = back.slice().reverse().map(invertMove);
-    sess.bestSeq = unrotateMoves(back, inst.rot);
-  }
-}
-
-function tryCandidate(sess) {
-  const L = sess.L;
-  const inst = sess.instances[sess.k];
-  sess.stats.candidates++;
-  const seq = new Array(L);
-  for (let i = 0; i < L; i++) seq[i] = sess.mv[i];
-  const c = cloneCube(inst.cube);
-  applyMoves(c, seq);
-  // Safety: the leaf heuristic guarantees this, but never trust it blindly —
-  // the phase-2 coordinates are only defined inside G1.
-  if (twistOf(c) !== 0 || flipOf(c) !== 0 || sliceOf(c) !== 0) return;
-  const cp = cornPermOf(c), ep = udEdgePermOf(c), sp = slicePermOf(c);
-  const lb = Math.max(sess.tables.pr.pCornSlice[cp * 24 + sp], sess.tables.pr.pEdgeSlice[ep * 24 + sp]);
-  tryCandidateSeq(sess, seq, cp, ep, sp, lb, sess.k);
-}
-
-// Run the session until it has spent `nodeLimit` nodes in total, or finishes.
-// Returns true when the session still has work left.
-export function runChunk(sess, nodeLimit) {
-  sess.nodeLimit = nodeLimit;
-  sess.aborted = false;
-  if (sess.done) return false;
-  // Retry a candidate whose phase-2 search was cut off by the previous
-  // chunk's budget, before resuming the DFS. If it is cut off again, keep it
-  // pending and stop this chunk (the DFS state is untouched).
-  if (sess.pending) {
-    const p = sess.pending;
-    sess.pending = null;
-    tryCandidateSeq(sess, p.seq, p.cp, p.ep, p.sp, p.lb, p.inst);
-    if (sess.aborted) { sess.pending = p; return true; }
-  }
-  if (!ensurePair(sess)) return false;
-  const { twistMove, flipMove, sliceMove } = sess.tables.mt;
-  const { pTwistSlice, pFlipSlice, pTwistFlip } = sess.tables.pr;
-  while (sess.nodes < nodeLimit) {
-    const L = sess.L;
-    if (sess.d === L) {
-      // Leaf: the child heuristic already guarantees (0,0,0) here.
-      const lastFace = L > 0 ? moveFace(sess.mv[L - 1]) : -1;
-      if (lastFace !== 0 && lastFace !== 3) tryCandidate(sess);
-      // If the phase-2 search was cut off, the candidate is stored in
-      // sess.pending; backtrack from this leaf (it is consumed) and stop the
-      // chunk. The next chunk retries the candidate, then resumes the DFS
-      // exactly here — no node is ever spent twice on the same leaf.
-      if (sess.aborted) { if (sess.d > 0) sess.d--; break; }
-      if (sess.d === 0) { if (!advancePair(sess)) return false; continue; }
-      sess.d--;
+    let mask = p2Mask[d];
+    if (mask === 0) {
+      if (d === 0) return { found: false, cutoff: false, seq: [], nodes };
+      d--;
       continue;
     }
-    const d = sess.d;
-    if (sess.nxt[d] < 18) {
-      const m = sess.nxt[d]++;
-      if (d > 0) {
-        const lastFace = moveFace(sess.mv[d - 1]);
-        const f = moveFace(m);
-        if (f === lastFace) continue;
-        if (lastFace === 0 && f === 3) continue;
-        if (lastFace === 1 && f === 4) continue;
-        if (lastFace === 2 && f === 5) continue;
-      }
-      const nt = twistMove[sess.tw[d] * 18 + m];
-      const nf = flipMove[sess.fl[d] * 18 + m];
-      const ns = sliceMove[sess.sl[d] * 18 + m];
-      sess.nodes++;
-      const rem = L - d - 1;
-      if (pTwistSlice[nt * 495 + ns] > rem) continue;
-      if (pFlipSlice[nf * 495 + ns] > rem) continue;
-      if (pTwistFlip[nt * 2048 + nf] > rem) continue;
-      sess.tw[d + 1] = nt; sess.fl[d + 1] = nf; sess.sl[d + 1] = ns;
-      sess.mv[d] = m; sess.nxt[d + 1] = 0; sess.d = d + 1;
-      continue;
-    }
-    if (sess.d === 0) { if (!advancePair(sess)) return false; continue; }
-    sess.d--;
+    const bit = mask & -mask;
+    const k = 31 - Math.clz32(bit);
+    mask &= mask - 1;
+    p2Mask[d] = mask;
+    const m = P2_MOVES[k];
+    const nc = cornMove[p2C[d] * 10 + k];
+    const ne = edgeMove[p2E[d] * 10 + k];
+    const ns = slicePermMove[p2S[d] * 10 + k];
+    const lim = dMax - d - 1;
+    if (pCS[nc * 24 + ns] > lim) continue;
+    if (pES[ne * 24 + ns] > lim) continue;
+    nodes++;
+    if (nodes > nodeBudget) return { found: false, cutoff: true, seq: [], nodes };
+    d++;
+    p2C[d] = nc; p2E[d] = ne; p2S[d] = ns; p2Last[d] = m; p2Mask[d] = P2_ALLOWED_MASK[m + 1]; p2Seq[d - 1] = m;
   }
-  // If the sweep ended with no solution at all, extend into the fallback:
-  // deeper phase-1 rounds with a looser bound, so an unsolved cube still
-  // gets an answer instead of scoring 0.
-  if (sess.done && sess.bestSeq === null && !sess.fallback) {
-    sess.fallback = true;
-    sess.best = 25;
-    sess.L = 14;
-    sess.k = 0;
-    sess.inPair = false;
-    sess.done = false;
+}
+
+export interface CubeShared {
+  best: number; // panjang solusi terbaik sejauh ini (canonicalized)
+  bestSeq: number[] | null; // dalam frame ASLI (sudah dipetakan balik)
+  pending: PendingLeaf[];
+  // Diagnostik (tidak memengaruhi hasil; untuk TEST_REPORT).
+  p1Nodes: number;
+  p2Nodes: number;
+  leafCount: number;
+  p2Calls: number;
+}
+
+export interface PendingLeaf {
+  corn: number; edge: number; sliceP: number;
+  seq1: number[]; // fase-1, dalam frame sumbu `rot` (+ invers bila `inv`)
+  L1: number;
+  rot: Rotation | null;
+  inv: boolean;
+}
+
+// Ubah kandidat (dalam frame sumbu) menjadi solusi frame ASLI.
+function toOriginalFrame(cand: number[], rot: Rotation | null, inv: boolean): number[] {
+  if (rot) cand = canonicalize(mapMovesBack(cand, rot));
+  if (inv) cand = canonicalize(invertSeq(cand));
+  return cand;
+}
+
+function h1loc(pTS: Uint8Array, pFS: Uint8Array, pTF: Uint8Array, tw: number, fl: number, sl: number): number {
+  const a = pTS[tw * 495 + sl];
+  const b = pFS[fl * 495 + sl];
+  const c = pTF[tw * 2048 + fl];
+  return a > b ? (a > c ? a : c) : (b > c ? b : c);
+}
+
+// Satu sumbu: enumerasi phase-1 panjang TEPAT L1, resumable per chunk.
+// `inv` = sumbu ini bekerja pada kubus INVERS (solusi dibalik ke frame asli).
+export class AxisSession {
+  t: Tables;
+  root: Cubie;
+  rot: Rotation | null;
+  inv: boolean;
+  rootTwist: number; rootFlip: number; rootSlice: number;
+  L1: number;
+  done = false;
+  started = false;
+  d = 0;
+  stT = new Int32Array(16); stF = new Int32Array(16); stS = new Int32Array(16);
+  stMask = new Int32Array(16); stSeq = new Int32Array(16);
+  seqBuf = new Int32Array(16);
+  scratch: Cubie;
+
+  constructor(t: Tables, root: Cubie, rot: Rotation | null, inv = false) {
+    this.t = t; this.root = root; this.rot = rot; this.inv = inv;
+    this.rootTwist = twistOf(root.co);
+    this.rootFlip = flipOf(root.eo);
+    this.rootSlice = sliceOf(root.ep);
+    this.L1 = h1loc(t.pTwistSlice, t.pFlipSlice, t.pTwistFlip, this.rootTwist, this.rootFlip, this.rootSlice);
+    this.scratch = solvedCubie();
+  }
+
+  advanceLevel(best: number): boolean {
+    this.L1++;
+    if (this.L1 > Math.min(MAX_L1, best - 1)) return false;
+    this.stT[0] = this.rootTwist; this.stF[0] = this.rootFlip; this.stS[0] = this.rootSlice;
+    this.stMask[0] = ALLOWED_MASK[0]; this.d = 0;
     return true;
   }
-  return !sess.done;
+
+  runChunk(shared: CubeShared, nodeBudget: number): number {
+    if (this.done || nodeBudget <= 0) return 0;
+    const t = this.t;
+    const twistMove = t.twistMove; const flipMove = t.flipMove; const sliceMove = t.sliceMove;
+    const pTS = t.pTwistSlice; const pFS = t.pFlipSlice; const pTF = t.pTwistFlip;
+    const stT = this.stT; const stF = this.stF; const stS = this.stS;
+    const stMask = this.stMask; const stSeq = this.stSeq;
+    let nodes = 0;
+    let d = this.d;
+    let L1 = this.L1;
+    let best = shared.best;
+    let p1 = 0; let leaves = 0; let p2n = 0; let p2c = 0;
+    if (!this.started) {
+      stT[0] = this.rootTwist; stF[0] = this.rootFlip; stS[0] = this.rootSlice;
+      stMask[0] = ALLOWED_MASK[0]; d = 0; this.started = true;
+    }
+    for (;;) {
+      if (nodes >= nodeBudget) break;
+      if (L1 >= best) { this.done = true; break; }
+      if (d === L1) {
+        // Daun: solusi phase-1 (koordinat dijamin 0 oleh pruning saat push).
+        leaves++;
+        for (let i = 0; i < L1; i++) this.seqBuf[i] = stSeq[i];
+        copyCubie(this.scratch, this.root);
+        for (let i = 0; i < L1; i++) applyMoveInPlace(this.scratch, this.seqBuf[i]);
+        const corn = cornOf(this.scratch.cp); const edge = edgeOf(this.scratch.ep); const sp = slicePermOf(this.scratch.ep);
+        const pCS = t.pCornSlice; const pES = t.pEdgeSlice;
+        const hh = pCS[corn * 24 + sp] > pES[edge * 24 + sp] ? pCS[corn * 24 + sp] : pES[edge * 24 + sp];
+        if (L1 + hh < best) {
+          p2c++;
+          const res = phase2(t, corn, edge, sp, best - 1 - L1, nodeBudget - nodes);
+          nodes += res.nodes;
+          p2n += res.nodes;
+          if (res.found) {
+            const seq1 = Array.from(this.seqBuf.slice(0, L1));
+            let cand = toOriginalFrame(canonicalize(seq1.concat(res.seq)), this.rot, this.inv);
+            if (cand.length < best) {
+              best = cand.length;
+              shared.best = best;
+              shared.bestSeq = cand;
+            }
+          } else if (res.cutoff) {
+            const seq1 = Array.from(this.seqBuf.slice(0, L1));
+            shared.pending.push({ corn, edge, sliceP: sp, seq1, L1, rot: this.rot, inv: this.inv });
+            // Mundur ke parent DULU supaya resume tidak memproses daun yang
+            // sama lagi; antrean pending dikuras oleh CubeSession setelah chunk.
+            d--;
+            if (d < 0) {
+              if (!this.advanceLevel(best)) this.done = true;
+              else d = 0;
+              L1 = this.L1;
+            }
+            this.d = d;
+            shared.p1Nodes += p1; shared.leafCount += leaves; shared.p2Nodes += p2n; shared.p2Calls += p2c;
+            return nodes;
+          }
+        }
+        d--;
+        if (d < 0) {
+          if (!this.advanceLevel(best)) { this.done = true; break; }
+          d = 0;
+          L1 = this.L1;
+          continue;
+        }
+        continue;
+      }
+      let mask = stMask[d];
+      if (mask === 0) {
+        d--;
+        if (d < 0) {
+          if (!this.advanceLevel(best)) { this.done = true; break; }
+          d = 0;
+          L1 = this.L1;
+          continue;
+        }
+        continue;
+      }
+      const bit = mask & -mask;
+      const m = 31 - Math.clz32(bit);
+      mask &= mask - 1;
+      stMask[d] = mask;
+      const nt = twistMove[stT[d] * 18 + m];
+      const nf = flipMove[stF[d] * 18 + m];
+      const ns = sliceMove[stS[d] * 18 + m];
+      const lim = L1 - d - 1;
+      if (pTF[nt * 2048 + nf] > lim) continue;
+      if (pTS[nt * 495 + ns] > lim) continue;
+      if (pFS[nf * 495 + ns] > lim) continue;
+      nodes++;
+      p1++;
+      d++;
+      stT[d] = nt; stF[d] = nf; stS[d] = ns;
+      stMask[d] = ALLOWED_MASK[m + 1]; stSeq[d - 1] = m;
+    }
+    this.d = d;
+    shared.p1Nodes += p1; shared.leafCount += leaves; shared.p2Nodes += p2n; shared.p2Calls += p2c;
+    return nodes;
+  }
 }
 
-// ---- Budget allocator across a set of sessions (node counts only). ----
-// Phase A gives every cube a base grant. Phase B then spends the rest in
-// chunks: cubes with no solution yet come first (the hard-cube mitigation —
-// a cube that has already spent a lot without a solution gets a LARGE chunk,
-// because resuming is exact here a big chunk is what a hard cube needs to
-// reach its first solution); otherwise the chunk goes to the cube with the
-// highest expected marginal gain, discounted by how many chunks it has taken
-// without improving (so a cube that never improves stops hogging the budget).
-export function solveSet(sessions, totalNodes, opts) {
-  const baseGrant = opts.baseGrant;
-  const chunk = opts.chunk;
-  const hardGrant = opts.hardGrant;
-  const spent = () => { let s = 0; for (const x of sessions) s += x.nodes; return s; };
-  for (const s of sessions) {
-    if (spent() >= totalNodes) break;
-    const g = Math.min(baseGrant, totalNodes - spent());
-    if (g > 0) runChunk(s, s.nodes + g);
-  }
-  while (spent() < totalNodes) {
-    const unsolved = sessions.filter((s) => s.bestSeq === null && !s.done);
-    if (unsolved.length > 0) {
-      // The unsolved cube that has spent the most (closest to a solution).
-      let pick = unsolved[0];
-      for (const s of unsolved) if (s.nodes > pick.nodes) pick = s;
-      const big = pick.nodes >= 6000000 && pick.hardGrants < 2;
-      const g = Math.min(big ? hardGrant : chunk, totalNodes - spent());
-      if (g <= 0) break;
-      if (big) pick.hardGrants++;
-      runChunk(pick, pick.nodes + g);
-      continue;
+// Satu kubus: 3 sumbu (identitas, F->U, R->U) + best bersama + antrean pending.
+export class CubeSession {
+  t: Tables;
+  axes: AxisSession[];
+  shared: CubeShared;
+  rootLB: number;
+  nodesUsed = 0;
+
+  constructor(t: Tables, facelets: string, initialBest = 22, rots: (Rotation | null)[] = [null, ROT_A, ROT_B], includeInverse = true) {
+    this.t = t;
+    const root = fromFacelets(facelets);
+    if (!root) throw new Error('facelets tidak valid: ' + facelets);
+    const rootA = fromFacelets(rotateFaceletsRelabeled(facelets, ROT_A));
+    const rootB = fromFacelets(rotateFaceletsRelabeled(facelets, ROT_B));
+    if (!rootA || !rootB) throw new Error('rotasi gagal');
+    const roots = new Map<Rotation | null, Cubie>([[null, root], [ROT_A, rootA], [ROT_B, rootB]]);
+    this.axes = rots.map((r) => new AxisSession(t, roots.get(r)!, r, false));
+    if (includeInverse) {
+      // Kubus invers: solusi invers dibalik menjadi solusi kubus asli.
+      // Memberi 3 gambar independen lagi dari distribusi panjang solusi.
+      const invFacelets = toFacelets(invertCubie(root));
+      const invRoot = fromFacelets(invFacelets);
+      if (!invRoot) throw new Error('kubus invers gagal');
+      const invA = fromFacelets(rotateFaceletsRelabeled(invFacelets, ROT_A));
+      const invB = fromFacelets(rotateFaceletsRelabeled(invFacelets, ROT_B));
+      if (!invA || !invB) throw new Error('rotasi invers gagal');
+      const invRoots = new Map<Rotation | null, Cubie>([[null, invRoot], [ROT_A, invA], [ROT_B, invB]]);
+      for (const r of rots) this.axes.push(new AxisSession(t, invRoots.get(r)!, r, true));
     }
-    let pick = null, bestAdj = -1;
-    for (const s of sessions) {
-      if (s.done || s.best <= s.par) continue;
-      const gain = pointsFor(s.best - 1, s.par) - pointsFor(s.best, s.par);
-      const adj = gain / (1 + s.stallChunks);
-      if (adj > bestAdj) { bestAdj = adj; pick = s; }
-    }
-    if (!pick) break;
-    const g = Math.min(chunk, totalNodes - spent());
-    if (g <= 0) break;
-    const before = pick.best;
-    runChunk(pick, pick.nodes + g);
-    if (pick.best < before) pick.stallChunks = 0;
-    else pick.stallChunks++;
+    this.rootLB = Math.min(...this.axes.map((a) => h1loc(t.pTwistSlice, t.pFlipSlice, t.pTwistFlip, a.rootTwist, a.rootFlip, a.rootSlice)));
+    this.shared = { best: initialBest, bestSeq: null, pending: [], p1Nodes: 0, p2Nodes: 0, leafCount: 0, p2Calls: 0 };
   }
-  return sessions;
+
+  get done(): boolean {
+    return (this.shared.bestSeq !== null && this.shared.best <= this.rootLB) || this.axes.every((a) => a.done);
+  }
+
+  drainPending(nodeBudget: number): number {
+    let nodes = 0;
+    const t = this.t;
+    while (this.shared.pending.length > 0 && nodes < nodeBudget) {
+      const leaf = this.shared.pending[0];
+      const pCS = t.pCornSlice; const pES = t.pEdgeSlice;
+      const hh = pCS[leaf.corn * 24 + leaf.sliceP] > pES[leaf.edge * 24 + leaf.sliceP] ? pCS[leaf.corn * 24 + leaf.sliceP] : pES[leaf.edge * 24 + leaf.sliceP];
+      if (leaf.L1 + hh >= this.shared.best) {
+        this.shared.pending.shift();
+        continue;
+      }
+      const res = phase2(t, leaf.corn, leaf.edge, leaf.sliceP, this.shared.best - 1 - leaf.L1, nodeBudget - nodes);
+      nodes += res.nodes;
+      this.shared.p2Nodes += res.nodes;
+      this.shared.p2Calls++;
+      this.shared.pending.shift();
+      if (res.found) {
+        let cand = toOriginalFrame(canonicalize(leaf.seq1.concat(res.seq)), leaf.rot, leaf.inv);
+        if (cand.length < this.shared.best) {
+          this.shared.best = cand.length;
+          this.shared.bestSeq = cand;
+        }
+      } else if (res.cutoff) {
+        this.shared.pending.push(leaf);
+        break;
+      }
+    }
+    return nodes;
+  }
+
+  // Jalankan hingga nodeBudget habis / kubus selesai. Round-robin 3 sumbu.
+  runChunk(nodeBudget: number): number {
+    let used = 0;
+    if (nodeBudget <= 0 || this.done) return 0;
+    used += this.drainPending(nodeBudget - used);
+    let guard = 0;
+    while (used < nodeBudget && !this.done && guard++ < 100000) {
+      let progressed = false;
+      for (const ax of this.axes) {
+        if (used >= nodeBudget || this.done) break;
+        const n = ax.runChunk(this.shared, Math.min(CHUNK, nodeBudget - used));
+        used += n;
+        if (n > 0) progressed = true;
+        if (this.shared.pending.length > 0 && used < nodeBudget) {
+          used += this.drainPending(nodeBudget - used);
+        }
+      }
+      if (!progressed && this.shared.pending.length === 0) break;
+    }
+    this.nodesUsed += used;
+    return used;
+  }
 }
